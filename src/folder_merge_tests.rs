@@ -449,7 +449,7 @@ fn a_move_merge_leaves_what_it_skipped_and_removes_the_rest() {
 }
 
 #[test]
-fn cancelling_at_a_clash_mid_merge_leaves_both_sides_as_they_were() {
+fn cancelling_at_a_clash_mid_merge_leaves_both_sides_consistent() {
     for kind in BOTH {
         let root = scratch("cancel-ask");
         put(
@@ -473,7 +473,35 @@ fn cancelling_at_a_clash_mid_merge_leaves_both_sides_as_they_were() {
         });
         assert!(r.out.cancelled, "{kind:?}");
         let after = (tree(&root.join("src")), tree(&root.join("dest")));
-        assert_eq!(after, before, "{kind:?}: nothing was added or removed");
+        if kind == JobKind::Copy {
+            assert_eq!(after, before, "nothing was added or removed");
+        } else {
+            // A move renamed what came before the clash in whole: a, b and
+            // new are in the destination and gone from the source; the
+            // clash and what follows it were never touched.
+            assert_eq!(
+                after.0,
+                want(&[
+                    ("photos/", ""),
+                    ("photos/sub/", ""),
+                    ("photos/sub/x", "new"),
+                    ("photos/z", "Z"),
+                ])
+            );
+            assert_eq!(
+                after.1,
+                want(&[
+                    ("photos/", ""),
+                    ("photos/a", "A"),
+                    ("photos/b", "B"),
+                    ("photos/keep", "K"),
+                    ("photos/new/", ""),
+                    ("photos/new/n", "N"),
+                    ("photos/sub/", ""),
+                    ("photos/sub/x", "old"),
+                ])
+            );
+        }
         no_partials(&after.1);
         fs::remove_dir_all(&root).unwrap();
     }
@@ -1039,4 +1067,328 @@ fn keep_both_names_a_folder_with_a_dot_by_its_whole_name() {
         assert!(!t.keys().any(|k| k.starts_with("v1 (2)")), "{t:?}");
         fs::remove_dir_all(&root).unwrap();
     }
+}
+
+fn ino(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(path).unwrap().ino()
+}
+
+/// Run a move-merge of `photos` from `root/src` into `root/dest`.
+fn move_photos(
+    root: &Path,
+    media: bool,
+    answer: &mut dyn FnMut(&ConflictPrompt) -> Result<ConflictChoice>,
+) -> Ran {
+    let mut job = Job::new(
+        JobKind::Move,
+        &root.join("src"),
+        vec!["photos".into()],
+        &root.join("dest"),
+    );
+    // A phone, which can't rename into place, takes the copy path.
+    job.src_media = media;
+    run_job(&job, root, answer)
+}
+
+fn seed_photos(root: &Path) {
+    put(
+        root,
+        &[
+            ("src/photos/a", "A"),
+            ("src/photos/b", "B"),
+            ("src/photos/new/n", "N"),
+            ("src/photos/new/deep/m", "M"),
+            ("src/photos/sub/x", "new"),
+            ("src/photos/sub/y", "Y"),
+            ("dest/photos/keep", "K"),
+            ("dest/photos/sub/x", "old"),
+        ],
+    );
+}
+
+#[test]
+fn a_same_disk_move_merge_renames_what_does_not_clash() {
+    let root = scratch("rename-merge");
+    seed_photos(&root);
+    let (a, new, y) = (
+        ino(&root.join("src/photos/a")),
+        ino(&root.join("src/photos/new")),
+        ino(&root.join("src/photos/sub/y")),
+    );
+    let r = move_photos(&root, false, &mut merge_then(Conflict::Skip));
+    // Only the folder on both sides and the one file that clashes asked.
+    let asked: Vec<_> = r.asked.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(asked, ["photos", "sub", "x"]);
+    // The same inodes are in the destination: renamed, not copied.
+    let dest = root.join("dest/photos");
+    assert_eq!(ino(&dest.join("a")), a);
+    assert_eq!(ino(&dest.join("new")), new, "a whole folder in one rename");
+    assert_eq!(ino(&dest.join("sub/y")), y);
+    let t = tree(&root.join("dest"));
+    assert_eq!(t["photos/new/deep/m"], "M");
+    assert_eq!(t["photos/keep"], "K");
+    assert_eq!(t["photos/sub/x"], "old", "skipped: the destination's stays");
+    // The skipped one keeps its folders behind, and only it.
+    assert_eq!(
+        tree(&root.join("src")),
+        want(&[
+            ("photos/", ""),
+            ("photos/sub/", ""),
+            ("photos/sub/x", "new")
+        ])
+    );
+    // Done toast: a, b, n, m and y added, the clash skipped.
+    assert_eq!(
+        r.out.toast(JobKind::Move).text,
+        "Merged photos: 5 added, 1 skipped"
+    );
+    no_partials(&t);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_move_merge_needs_no_free_space_and_says_the_same_as_a_copy_would() {
+    use crate::app::renames_in_place;
+    let root = scratch("rename-space");
+    seed_photos(&root);
+    let job = |kind| {
+        Job::new(
+            kind,
+            &root.join("src"),
+            vec!["photos".into()],
+            &root.join("dest"),
+        )
+    };
+    // Same disk: nothing new is written, so no space and no FAT32 check,
+    // even when the drive's path isn't a parent of the source.
+    assert!(renames_in_place(
+        &job(JobKind::Move),
+        Path::new("/mnt/elsewhere")
+    ));
+    assert!(!renames_in_place(
+        &job(JobKind::Copy),
+        Path::new("/mnt/elsewhere")
+    ));
+    let other = Path::new("/dev/shm");
+    let across = Job::new(
+        JobKind::Move,
+        &root.join("src"),
+        vec!["photos".into()],
+        other,
+    );
+    assert_eq!(
+        renames_in_place(&across, Path::new("/mnt/elsewhere")),
+        crate::ops::same_filesystem(&root, other)
+    );
+
+    // The toast says what the copy-then-remove path says.
+    let by_rename = move_photos(&root, false, &mut merge_then(Conflict::Replace));
+    let again = scratch("rename-space-copy");
+    seed_photos(&again);
+    let by_copy = move_photos(&again, true, &mut merge_then(Conflict::Replace));
+    assert_eq!(
+        by_rename.out.toast(JobKind::Move),
+        by_copy.out.toast(JobKind::Move)
+    );
+    assert_eq!(by_rename.out.report.moved, by_copy.out.report.moved);
+    assert_eq!(by_rename.out.report.merged, by_copy.out.report.merged);
+    assert_eq!(tree(&root), tree(&again));
+    fs::remove_dir_all(&root).unwrap();
+    fs::remove_dir_all(&again).unwrap();
+}
+
+#[test]
+fn a_clash_during_a_move_merge_goes_through_the_dialog() {
+    for (choice, label) in [
+        (Conflict::Replace, "replace"),
+        (Conflict::Rename, "keep both"),
+        (Conflict::Skip, "skip"),
+    ] {
+        let root = scratch("rename-clash");
+        seed_photos(&root);
+        let x = ino(&root.join("src/photos/sub/x"));
+        let r = move_photos(&root, false, &mut merge_then(choice));
+        let p = r.asked.iter().find(|p| p.name == "x").expect("asked");
+        assert_eq!(p.rel.as_deref(), Some("photos/sub/x"));
+        let t = tree(&root.join("dest"));
+        let sub = root.join("dest/photos/sub");
+        match choice {
+            Conflict::Replace => {
+                assert_eq!(ino(&sub.join("x")), x, "{label}: the moved file is there");
+                assert!(!root.join("src/photos").exists());
+                assert_eq!(
+                    r.out.toast(JobKind::Move).text,
+                    "Merged photos: 5 added, 1 replaced"
+                );
+            }
+            Conflict::Rename => {
+                assert_eq!(ino(&sub.join("x (2)")), x);
+                assert_eq!(t["photos/sub/x"], "old");
+                assert!(!root.join("src/photos").exists());
+            }
+            _ => {
+                assert_eq!(t["photos/sub/x"], "old");
+                assert_eq!(
+                    fs::read_to_string(root.join("src/photos/sub/x")).unwrap(),
+                    "new"
+                );
+            }
+        }
+        no_partials(&t);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[test]
+fn a_name_taken_just_before_its_rename_goes_to_the_conflict_flow() {
+    let root = scratch("rename-race");
+    put(
+        &root,
+        &[("src/photos/early", "1"), ("src/photos/late", "mine")],
+    );
+    put(&root, &[("dest/photos/keep", "K")]);
+    let raced = root.join("dest/photos/late");
+    let fired = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = fired.clone();
+    fsops::BEFORE_RENAME.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |_, name| {
+            if name == "late" {
+                count.set(count.get() + 1);
+                // Another program creates it in the window.
+                fs::write(&raced, "theirs").unwrap();
+            }
+        }));
+    });
+    let r = move_photos(&root, false, &mut merge_then(Conflict::Rename));
+    fsops::BEFORE_RENAME.with(|h| *h.borrow_mut() = None);
+    assert_eq!(fired.get(), 1);
+    // Nothing was overwritten: it was asked about, and both are kept.
+    let late: Vec<_> = r.asked.iter().filter(|p| p.name == "late").collect();
+    assert_eq!(late.len(), 1);
+    assert_eq!(late[0].kind, ConflictKind::FileFile);
+    let t = tree(&root.join("dest"));
+    assert_eq!(t["photos/late"], "theirs");
+    assert_eq!(t["photos/late (2)"], "mine");
+    assert_eq!(t["photos/early"], "1");
+    assert!(!root.join("src/photos").exists());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_move_merge_across_filesystems_still_copies_then_removes() {
+    // A phone's copy path, forced.
+    let root = scratch("exdev-forced");
+    seed_photos(&root);
+    let a = ino(&root.join("src/photos/a"));
+    let r = move_photos(&root, true, &mut merge_then(Conflict::Skip));
+    assert_ne!(ino(&root.join("dest/photos/a")), a, "a copy, not a rename");
+    assert!(!root.join("src/photos/a").exists(), "then removed");
+    assert_eq!(
+        r.out.toast(JobKind::Move).text,
+        "Merged photos: 5 added, 1 skipped"
+    );
+    fs::remove_dir_all(&root).unwrap();
+
+    // And a real second filesystem, where there is one.
+    let other = Path::new("/dev/shm");
+    let here = scratch("exdev-real");
+    if !other.is_dir() || crate::ops::same_filesystem(&here, other) {
+        eprintln!("skipped: no second filesystem at /dev/shm");
+        fs::remove_dir_all(&here).unwrap();
+        return;
+    }
+    let far = other.join(format!("robin-exdev-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&far);
+    put(&here, &[("src/photos/a", "A"), ("src/photos/sub/x", "new")]);
+    put(&far, &[("photos/sub/x", "old"), ("photos/keep", "K")]);
+    let job = Job::new(
+        JobKind::Move,
+        &here.join("src"),
+        vec!["photos".into()],
+        &far,
+    );
+    let r = run_job(&job, &here, &mut merge_then(Conflict::Replace));
+    assert!(r.out.failed.is_empty(), "{:?}", r.out);
+    let t = tree(&far);
+    assert_eq!(t["photos/a"], "A");
+    assert_eq!(t["photos/sub/x"], "new");
+    assert_eq!(t["photos/keep"], "K");
+    assert!(!here.join("src/photos").exists());
+    fs::remove_dir_all(&far).unwrap();
+    fs::remove_dir_all(&here).unwrap();
+}
+
+#[test]
+fn cancelling_mid_move_merge_leaves_every_item_whole_on_one_side() {
+    let root = scratch("rename-cancel");
+    put(
+        &root,
+        &[
+            ("src/photos/a", "A"),
+            ("src/photos/b", "B"),
+            ("src/photos/c/deep/m", "M"),
+            ("src/photos/d", "D"),
+            ("src/photos/e", "E"),
+            ("dest/photos/keep", "K"),
+        ],
+    );
+    let all: Vec<String> = ["a", "b", "c/deep/m", "d", "e"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let cancel = std::rc::Rc::new(Cancel::new());
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (n, stop) = (seen.clone(), cancel.clone());
+    fsops::BEFORE_RENAME.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |_, name| {
+            if name == "c" {
+                n.set(n.get() + 1);
+            }
+            // Cancel while the third item's rename is under way: it still
+            // lands whole, and the walk stops before the next one.
+            if name == "c" {
+                stop.cancel();
+            }
+        }));
+    });
+    let src = crate::safety::DirFd::open(&root.join("src")).unwrap();
+    let dest = crate::safety::DirFd::open(&root.join("dest")).unwrap();
+    let mut policy = fsops::ConflictPolicy::new();
+    let mut ask = |p: &ConflictPrompt| match p.kind {
+        ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+        _ => pick(Conflict::Skip, false),
+    };
+    let mut opts = fsops::MoveOpts {
+        force_copy: false,
+        fail_before_unlink: false,
+        copy: fsops::CopyOpts {
+            cancel: &cancel,
+            policy: &mut policy,
+            ask: &mut ask,
+            plain: false,
+        },
+        report: fsops::TransferReport::default(),
+        check_removable: true,
+        keep_source: false,
+    };
+    let photos = std::ffi::OsStr::new("photos");
+    let out = fsops::move_child(&src, photos, &dest, photos, &mut opts);
+    fsops::BEFORE_RENAME.with(|h| *h.borrow_mut() = None);
+    assert!(matches!(out, Err(Error::Cancelled)), "{out:?}");
+    assert_eq!(seen.get(), 1);
+    let (src, dest) = (tree(&root.join("src")), tree(&root.join("dest")));
+    for f in &all {
+        let (s, d) = (
+            src.contains_key(&format!("photos/{f}")),
+            dest.contains_key(&format!("photos/{f}")),
+        );
+        assert!(s != d, "{f} is on exactly one side (src {s}, dest {d})");
+    }
+    // a, b and c came before the stop, d and e are untouched.
+    assert!(dest.contains_key("photos/c/deep/m") && dest.contains_key("photos/b"));
+    assert!(src.contains_key("photos/d") && src.contains_key("photos/e"));
+    assert_eq!(dest["photos/keep"], "K");
+    no_partials(&dest);
+    fs::remove_dir_all(&root).unwrap();
 }

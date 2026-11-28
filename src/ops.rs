@@ -401,6 +401,8 @@ pub struct Outcome {
     pub recreated: Vec<String>,
     /// Folders refused because they would merge into themselves.
     pub self_merges: Vec<String>,
+    /// Copies made beside their originals (pasted in place), as named.
+    pub duplicates: Vec<OsString>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1045,6 +1047,7 @@ fn merge(into: &mut TransferReport, from: TransferReport) {
     into.merges.extend(from.merges);
     into.leftovers.extend(from.leftovers);
     into.merged.extend(from.merged);
+    into.placed.extend(from.placed);
 }
 
 fn copy_one(
@@ -1080,6 +1083,9 @@ fn copy_one(
         },
         &mut report,
     );
+    if here && result.is_ok() {
+        out.duplicates.extend(report.placed.iter().cloned());
+    }
     merge(&mut out.report, report);
     result.map(|_| ())
 }

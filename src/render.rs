@@ -145,6 +145,7 @@ pub fn scripted(view: &str) -> bool {
             | "merge-fallback"
             | "merge-mixed"
             | "merge-self"
+            | "merge-self-file"
             | "merge-keep-both-dotted"
             | "merge-done"
             | "merge-refused"
@@ -1669,10 +1670,15 @@ fn merge_scene(ui: &AppWindow, view: &str, root: &Path, home: &Path) -> Result<(
                 ));
             }
         }
-        // Pasting a folder back where it came from: no dialog, a copy
-        // beside it called "raw-exports (2)".
-        "merge-self" => {
-            select_row(ui, "raw-exports");
+        // Pasting back where it came from: no dialog, a copy beside it
+        // ("raw-exports (2)") that ends up selected, not the original.
+        "merge-self" | "merge-self-file" => {
+            let (name, copy) = if view == "merge-self" {
+                ("raw-exports", "raw-exports (2)")
+            } else {
+                ("dune-sunset-0412.jpg", "dune-sunset-0412 (2).jpg")
+            };
+            select_row(ui, name);
             ui.invoke_key("c".into(), true, false, false);
             app::script_conflicts(Box::new(|_, p| {
                 Err(Error::Message(format!("asked about {}", p.name)))
@@ -1680,16 +1686,17 @@ fn merge_scene(ui: &AppWindow, view: &str, root: &Path, home: &Path) -> Result<(
             ui.invoke_key("v".into(), true, false, false);
             app::land_reads();
             check("toast", ui.get_toast_text().to_string(), "Copied 1 item")?;
-            let copy = pictures.join("raw-exports (2)");
-            for n in [
-                "dune-sunset-0412.dng",
-                "2026/IMG_0412.jpg",
-                "2026/raw-exports/keep",
-            ] {
-                if !copy.join(n).is_file() || !pictures.join("raw-exports").join(n).is_file() {
-                    return Err(Error::Message(format!("{n} is not on both sides")));
-                }
+            if !pictures.join(copy).exists() || !pictures.join(name).exists() {
+                return Err(Error::Message("both should be there".into()));
             }
+            use slint::Model;
+            let rows = ui.get_files();
+            let picked: Vec<String> = (0..rows.row_count())
+                .filter_map(|i| rows.row_data(i))
+                .filter(|r| r.selected)
+                .map(|r| r.name.to_string())
+                .collect();
+            check("selected", picked.join(","), copy)?;
         }
         // A folder with a dot in its name: Keep both appends the number,
         // "v1.2 (2)", the way the copy will be named.

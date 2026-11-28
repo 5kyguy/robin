@@ -774,6 +774,9 @@ pub struct TransferReport {
     pub leftovers: Vec<String>,
     /// Folders merged into an existing one, for the done toast.
     pub merged: Vec<MergedFolder>,
+    /// The names new top-level items landed under, which is not always
+    /// the name they came with (Keep both).
+    pub placed: Vec<std::ffi::OsString>,
 }
 
 /// A finished merge of one folder into the same-named folder.
@@ -1211,6 +1214,18 @@ pub fn move_child(
     let outer = DEST_AT.with(|d| d.take());
     let out = move_child_untracked(parent, from, dest_parent, to, opts);
     DEST_AT.with(|d| *d.borrow_mut() = outer);
+    if out.is_ok() {
+        // The first thing landed straight in the destination is the item
+        // itself; whatever follows is inside it.
+        if let Ok(st) = rustix::fs::fstat(dest_parent.as_fd()) {
+            let id = ident(&st);
+            LANDED.with(|l| {
+                if let Some(top) = l.borrow()[mark..].iter().find(|e| e.parent == id) {
+                    opts.report.placed.push(top.name.clone());
+                }
+            });
+        }
+    }
     LANDED.with(|l| l.borrow_mut().truncate(mark));
     out
 }
@@ -1235,7 +1250,15 @@ fn move_child_untracked(
                     // in (the source goes only as items land).
                     match settle_conflict(parent, from, dest_parent, to, &mut opts.copy)? {
                         Conflict::Skip => return Ok(CopyOutcome::Skipped),
-                        Conflict::Rename => Some(rename_to_fresh(parent, from, dest_parent, to)?),
+                        Conflict::Rename => {
+                            rename_to_fresh(parent, from, dest_parent, to)?;
+                            Some(CopyOutcome::Copied)
+                        }
+                        // Merge: on one filesystem, by renaming what
+                        // doesn't clash. A copy keeps its source.
+                        Conflict::Replace if !opts.keep_source => {
+                            return merge_by_rename(parent, from, dest_parent, to, opts);
+                        }
                         Conflict::Replace => {
                             merge_preset = true;
                             None
@@ -1295,7 +1318,7 @@ fn rename_to_fresh(
     from: &std::ffi::OsStr,
     dest_parent: &DirFd,
     to: &std::ffi::OsStr,
-) -> Result<CopyOutcome> {
+) -> Result<std::ffi::OsString> {
     let from_c = component(from)?;
     land_keep_both(
         dest_parent,
@@ -1303,8 +1326,266 @@ fn rename_to_fresh(
         fresh_name(dest_parent, to, true)?,
         true,
         |c| rename_noreplace(parent.as_fd(), &from_c, dest_parent.as_fd(), c),
-    )?;
-    Ok(CopyOutcome::Copied)
+    )
+}
+
+#[cfg(test)]
+type RenameHook = Box<dyn FnMut(&DirFd, &std::ffi::OsStr)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Runs right before each rename of a merge, with the destination
+    /// folder and the name, to make another program take the name first.
+    pub(crate) static BEFORE_RENAME: std::cell::RefCell<Option<RenameHook>> =
+        std::cell::RefCell::new(None);
+}
+
+/// How many files and links `name` is, counting inside a folder.
+fn count_leaves(dir: &DirFd, name: &std::ffi::OsStr, depth: u32) -> usize {
+    let Ok(c) = component(name) else {
+        return 0;
+    };
+    let Ok(st) = rustix::fs::statat(dir.as_fd(), c.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) else {
+        return 0;
+    };
+    if !is_dir(st.st_mode) || is_lnk(st.st_mode) {
+        return 1;
+    }
+    if depth >= MAX_DEPTH {
+        return 0;
+    }
+    let Ok(sub) = dir.open_dir_nofollow(name) else {
+        return 0;
+    };
+    sub.list().map_or(0, |l| {
+        l.iter()
+            .map(|e| count_leaves(&sub, &e.name, depth + 1))
+            .sum()
+    })
+}
+
+/// Merge a folder into the same-named one on the same filesystem: each
+/// child that doesn't clash is renamed straight in with no-replace, so
+/// nothing is copied and no space is needed; only a folder that exists on
+/// both sides is entered, and a file that does gets the usual question.
+/// An item is either moved whole or still where it was, so a Cancel
+/// between items leaves both sides consistent. The source folder goes
+/// once it is empty; skipped items keep it.
+fn merge_by_rename(
+    parent: &DirFd,
+    from: &std::ffi::OsStr,
+    dest_parent: &DirFd,
+    to: &std::ffi::OsStr,
+    opts: &mut MoveOpts<'_>,
+) -> Result<CopyOutcome> {
+    let from_c = component(from)?;
+    let top = rustix::fs::statat(parent.as_fd(), from_c.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|e| Error::from_errno(from, e))?;
+    let scope = TallyScope::begin(to.to_string_lossy().into_owned());
+    let src = parent.open_dir_nofollow(from)?;
+    let dst = dest_parent.open_dir_nofollow(to)?;
+    let here = DEST_AT.with(|d| d.borrow().join(to));
+    let outer = DEST_AT.with(|d| std::mem::replace(&mut *d.borrow_mut(), here.clone()));
+    let all = merge_level(&src, &dst, opts, top.st_dev, Path::new(from), &here, 0);
+    DEST_AT.with(|d| *d.borrow_mut() = outer);
+    let all = all?;
+    sync_dir(&dst, opts.copy.plain, to)?;
+    opts.report.merged.push(scope.result());
+    if !all {
+        return Ok(CopyOutcome::Skipped);
+    }
+    remove_emptied(parent, from, opts, Path::new(from), dest_parent, to)
+}
+
+/// Take away a source folder whose contents all moved: only if it is
+/// empty, so anything added meanwhile keeps it.
+fn remove_emptied(
+    parent: &DirFd,
+    from: &std::ffi::OsStr,
+    opts: &mut MoveOpts<'_>,
+    rel: &Path,
+    dest_parent: &DirFd,
+    to: &std::ffi::OsStr,
+) -> Result<CopyOutcome> {
+    let c = component(from)?;
+    match rustix::fs::unlinkat(parent.as_fd(), c.as_c_str(), AtFlags::REMOVEDIR) {
+        Ok(()) => {
+            sync_dir(dest_parent, opts.copy.plain, to)?;
+            Ok(CopyOutcome::Copied)
+        }
+        Err(Errno::NOTEMPTY | Errno::EXIST) => Ok(CopyOutcome::Skipped),
+        Err(e) => opts
+            .report
+            .keep(parent, from, rel, Error::from_errno(from, e)),
+    }
+}
+
+/// One folder's children, moved into `dst`. True when every one moved.
+fn merge_level(
+    src: &DirFd,
+    dst: &DirFd,
+    opts: &mut MoveOpts<'_>,
+    root_dev: u64,
+    rel: &Path,
+    here: &Path,
+    depth: u32,
+) -> Result<bool> {
+    if depth >= MAX_DEPTH {
+        return Err(Error::Message("directory is too deep".into()));
+    }
+    let mut listing = src.list()?;
+    // By name, so the questions always come in the same order.
+    listing.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut level = Level::default();
+    let merges_before = opts.report.merges.len();
+    let mut all = true;
+    let walked = (|| -> Result<()> {
+        for (i, entry) in listing.iter().enumerate() {
+            level.stopped_at = i;
+            if opts.copy.cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let child_rel = rel.join(&entry.name);
+            let moved_before = opts.report.moved;
+            let skips_before = opts.report.skipped.len();
+            let outcome = merge_child(
+                src,
+                dst,
+                &entry.name,
+                opts,
+                root_dev,
+                &child_rel,
+                here,
+                depth,
+            )?;
+            if outcome == CopyOutcome::Skipped {
+                all = false;
+                let shown = here.join(&entry.name).display().to_string();
+                if opts.report.moved > moved_before {
+                    level.partly.push(shown);
+                } else if let Some(s) = opts.report.skipped.get(skips_before) {
+                    level
+                        .skipped
+                        .push(format!("{shown} — {}", s.reason.describe()));
+                    level.covers.push(s.path.clone());
+                } else {
+                    level
+                        .skipped
+                        .push(format!("{shown} — skipped, kept the existing one"));
+                }
+            } else {
+                level.merged += 1;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = &walked {
+        if !matches!(err, Error::Cancelled) && !listing.is_empty() {
+            push_partial(opts, here, err, &listing, &mut level, merges_before);
+        }
+    }
+    walked.map(|()| all)
+}
+
+/// One child: rename it in, or sort out the name it clashes on.
+#[allow(clippy::too_many_arguments)]
+fn merge_child(
+    src: &DirFd,
+    dst: &DirFd,
+    name: &std::ffi::OsStr,
+    opts: &mut MoveOpts<'_>,
+    root_dev: u64,
+    rel: &Path,
+    here: &Path,
+    depth: u32,
+) -> Result<CopyOutcome> {
+    use crate::rename::Failure;
+    let mut before = || {
+        #[cfg(test)]
+        BEFORE_RENAME.with(|h| {
+            if let Some(hook) = h.borrow_mut().as_mut() {
+                hook(dst, name);
+            }
+        });
+    };
+    match crate::rename::move_noreplace(src, name, dst, name, &mut before) {
+        Ok(_) => {
+            let n = count_leaves(dst, name, 0);
+            note_landed_n(false, n);
+            opts.report.moved += n;
+            Ok(CopyOutcome::Copied)
+        }
+        // Taken, now or by something that appeared a moment ago: the
+        // same question either way.
+        Err(Failure::Taken { .. }) => {
+            if both_folders(src, name, dst, name)? {
+                merge_folder_clash(src, dst, name, opts, root_dev, rel, here, depth)
+            } else {
+                match settle_and_place(src, name, dst, name, &mut opts.copy)? {
+                    None => Ok(CopyOutcome::Skipped),
+                    Some((placed, replaced)) => {
+                        let n = count_leaves(dst, &placed, 0);
+                        note_landed_n(replaced, n);
+                        opts.report.moved += n;
+                        Ok(CopyOutcome::Copied)
+                    }
+                }
+            }
+        }
+        // Another filesystem is mounted at this child: left where it is,
+        // as a cross-device move leaves it.
+        Err(Failure::Io(e)) if e == Errno::XDEV || e == Errno::BUSY => {
+            move_entry(src, name, dst, name, opts, root_dev, rel, depth + 1)
+        }
+        Err(Failure::Gone) => Err(Error::from_errno(name, Errno::NOENT)),
+        Err(Failure::Refused(e) | Failure::Io(e)) => Err(Error::from_errno(name, e)),
+        Err(Failure::Invalid | Failure::Stranded { .. }) => Err(Error::Message(format!(
+            "can't move {}",
+            name.to_string_lossy()
+        ))),
+    }
+}
+
+/// A folder in both: ask once, then skip it, keep both, or go in.
+#[allow(clippy::too_many_arguments)]
+fn merge_folder_clash(
+    src: &DirFd,
+    dst: &DirFd,
+    name: &std::ffi::OsStr,
+    opts: &mut MoveOpts<'_>,
+    root_dev: u64,
+    rel: &Path,
+    here: &Path,
+    depth: u32,
+) -> Result<CopyOutcome> {
+    match settle_conflict(src, name, dst, name, &mut opts.copy)? {
+        Conflict::Skip => {
+            note_skipped();
+            Ok(CopyOutcome::Skipped)
+        }
+        Conflict::Rename => {
+            let placed = rename_to_fresh(src, name, dst, name)?;
+            let n = count_leaves(dst, &placed, 0);
+            note_landed_n(false, n);
+            opts.report.moved += n;
+            Ok(CopyOutcome::Copied)
+        }
+        Conflict::Replace => {
+            let inner_here = here.join(name);
+            let outer =
+                DEST_AT.with(|d| std::mem::replace(&mut *d.borrow_mut(), inner_here.clone()));
+            let all = (|| {
+                let s = src.open_dir_nofollow(name)?;
+                let d = dst.open_dir_nofollow(name)?;
+                merge_level(&s, &d, opts, root_dev, rel, &inner_here, depth + 1)
+            })();
+            DEST_AT.with(|d| *d.borrow_mut() = outer);
+            if !all? {
+                return Ok(CopyOutcome::Skipped);
+            }
+            remove_emptied(src, name, opts, rel, dst, name)
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1679,29 +1960,14 @@ fn move_directory_inner(
     DEST_AT.with(|d| *d.borrow_mut() = outer);
     if let Err(err) = &children {
         if !created && !matches!(err, Error::Cancelled) && !listing.is_empty() {
-            let named = |e: &crate::safety::Dirent| here.join(&e.name).display().to_string();
-            // The failing child is partly merged when a merge inside it
-            // already reported how far it got.
-            let partly = opts.report.merges.len() > merges_before;
-            let (failing, rest) = listing[stopped_at..].split_first().unzip();
-            opts.report.merges.push(PartialMerge {
-                into: here.display().to_string(),
+            let mut level = Level {
                 merged,
-                total: listing.len(),
-                error: err.to_string(),
                 skipped: std::mem::take(&mut skipped),
                 covers: std::mem::take(&mut covers),
-                partly: std::mem::take(&mut partly_kids)
-                    .into_iter()
-                    .chain(failing.filter(|_| partly).map(named))
-                    .collect(),
-                missing: failing
-                    .filter(|_| !partly)
-                    .into_iter()
-                    .chain(rest.into_iter().flatten())
-                    .map(named)
-                    .collect(),
-            });
+                partly: std::mem::take(&mut partly_kids),
+                stopped_at,
+            };
+            push_partial(opts, &here, err, &listing, &mut level, merges_before);
         }
     }
     // A Cancel takes back what this job landed here. Any other error does
@@ -1763,6 +2029,51 @@ fn move_directory_inner(
     }
     sync_dir(dest_parent, opts.copy.plain, &dest_name)?;
     Ok(CopyOutcome::Copied)
+}
+
+/// What one folder's merge has done so far, for the toast an error
+/// stops it with.
+#[derive(Default)]
+struct Level {
+    merged: usize,
+    skipped: Vec<String>,
+    covers: Vec<PathBuf>,
+    partly: Vec<String>,
+    stopped_at: usize,
+}
+
+/// Say how far a merge into `here` got before `err`.
+fn push_partial(
+    opts: &mut MoveOpts<'_>,
+    here: &Path,
+    err: &Error,
+    listing: &[crate::safety::Dirent],
+    level: &mut Level,
+    merges_before: usize,
+) {
+    let named = |e: &crate::safety::Dirent| here.join(&e.name).display().to_string();
+    // The failing child is partly merged when a merge inside it already
+    // reported how far it got.
+    let partly = opts.report.merges.len() > merges_before;
+    let (failing, rest) = listing[level.stopped_at..].split_first().unzip();
+    opts.report.merges.push(PartialMerge {
+        into: here.display().to_string(),
+        merged: level.merged,
+        total: listing.len(),
+        error: err.to_string(),
+        skipped: std::mem::take(&mut level.skipped),
+        covers: std::mem::take(&mut level.covers),
+        partly: std::mem::take(&mut level.partly)
+            .into_iter()
+            .chain(failing.filter(|_| partly).map(named))
+            .collect(),
+        missing: failing
+            .filter(|_| !partly)
+            .into_iter()
+            .chain(rest.into_iter().flatten())
+            .map(named)
+            .collect(),
+    });
 }
 
 /// Where a removable volume keeps its trash.
@@ -2508,6 +2819,19 @@ fn note_landed(replaced: bool) {
     });
 }
 
+/// [`note_landed`] for `n` files and links at once.
+fn note_landed_n(replaced: bool, n: usize) {
+    TALLY.with(|t| {
+        if let Some(t) = t.borrow_mut().as_mut() {
+            if replaced {
+                t.replaced += n;
+            } else {
+                t.added += n;
+            }
+        }
+    });
+}
+
 fn note_skipped() {
     TALLY.with(|t| {
         if let Some(t) = t.borrow_mut().as_mut() {
@@ -2859,8 +3183,30 @@ fn replace_or_rename(
     to: &std::ffi::OsStr,
     opts: &mut CopyOpts<'_>,
 ) -> Result<CopyOutcome> {
+    Ok(
+        match settle_and_place(parent, from, dest_parent, to, opts)? {
+            Some(_) => CopyOutcome::Copied,
+            None => CopyOutcome::Skipped,
+        },
+    )
+}
+
+/// Ask what to do about the taken name `to`, then do it by rename: Skip
+/// leaves the item (`None`); Replace puts it over the existing one; Keep
+/// both lands it under a fresh name. Returns the name it ended up under
+/// and whether it replaced something. A merge keeps its tally here.
+fn settle_and_place(
+    parent: &DirFd,
+    from: &std::ffi::OsStr,
+    dest_parent: &DirFd,
+    to: &std::ffi::OsStr,
+    opts: &mut CopyOpts<'_>,
+) -> Result<Option<(std::ffi::OsString, bool)>> {
     match settle_conflict(parent, from, dest_parent, to, opts)? {
-        Conflict::Skip => Ok(CopyOutcome::Skipped),
+        Conflict::Skip => {
+            note_skipped();
+            Ok(None)
+        }
         Conflict::Replace => {
             let from_c = component(from)?;
             let to_c = component(to)?;
@@ -2871,19 +3217,19 @@ fn replace_or_rename(
                 to_c.as_c_str(),
             )
             .map_err(|e| Error::from_errno(to, e))?;
-            Ok(CopyOutcome::Copied)
+            Ok(Some((to.to_os_string(), true)))
         }
         Conflict::Rename => {
             let from_c = component(from)?;
             let dir = is_directory(parent, from)?;
-            land_keep_both(
+            let name = land_keep_both(
                 dest_parent,
                 to,
                 fresh_name(dest_parent, to, dir)?,
                 dir,
                 |c| rename_noreplace(parent.as_fd(), &from_c, dest_parent.as_fd(), c),
             )?;
-            Ok(CopyOutcome::Copied)
+            Ok(Some((name, false)))
         }
     }
 }
