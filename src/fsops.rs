@@ -773,6 +773,9 @@ pub struct TransferReport {
     /// Same-disk merges a cancel stopped after some items had moved,
     /// innermost first. A copy takes everything back and never lands here.
     pub cancelled_merges: Vec<PartialMerge>,
+    /// What a same-disk merge had added, replaced and skipped when a
+    /// cancel stopped it. Recorded on Cancel as well as on success.
+    pub cancelled_merge: Option<MergedFolder>,
     /// Things a cancel or error cleanup landed but couldn't take back.
     pub leftovers: Vec<String>,
     /// Folders merged into an existing one, for the done toast.
@@ -1394,6 +1397,9 @@ fn merge_by_rename(
     let outer = DEST_AT.with(|d| std::mem::replace(&mut *d.borrow_mut(), here.clone()));
     let all = merge_level(&src, &dst, opts, top.st_dev, Path::new(from), &here, 0);
     DEST_AT.with(|d| *d.borrow_mut() = outer);
+    if matches!(all, Err(Error::Cancelled)) {
+        opts.report.cancelled_merge = Some(scope.result());
+    }
     let all = all?;
     sync_dir(&dst, opts.copy.plain, to)?;
     opts.report.merged.push(scope.result());

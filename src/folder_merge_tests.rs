@@ -1393,15 +1393,17 @@ fn cancelling_mid_move_merge_leaves_every_item_whole_on_one_side() {
     fs::remove_dir_all(&root).unwrap();
 }
 
-/// A tree where a move of `photos` renames `a`, `b` and `new`, then asks
-/// about the clash on `sub/x`, and the answer is Cancel.
-fn cancelled_after_three(label: &str, kind: JobKind, forced_copy: bool) -> (PathBuf, Ran) {
+/// A tree where a move of `photos` renames `a` and `b`, replaces the file
+/// `c`, renames `new`, then asks about the clash on `sub/x`, and the
+/// answer is Cancel.
+fn cancelled_after_four(label: &str, kind: JobKind, forced_copy: bool) -> (PathBuf, Ran) {
     let root = scratch(label);
     put(
         &root.join("src"),
         &[
             ("photos/a", "A"),
             ("photos/b", "B"),
+            ("photos/c", "new c"),
             ("photos/z", "Z"),
             ("photos/new/n", "N"),
             ("photos/sub/x", "new"),
@@ -1409,7 +1411,11 @@ fn cancelled_after_three(label: &str, kind: JobKind, forced_copy: bool) -> (Path
     );
     put(
         &root.join("dest"),
-        &[("photos/sub/x", "old"), ("photos/keep", "K")],
+        &[
+            ("photos/sub/x", "old"),
+            ("photos/c", "old c"),
+            ("photos/keep", "K"),
+        ],
     );
     let mut job = Job::new(
         kind,
@@ -1418,8 +1424,8 @@ fn cancelled_after_three(label: &str, kind: JobKind, forced_copy: bool) -> (Path
         &root.join("dest"),
     );
     job.src_media = forced_copy;
-    let ran = run_job(&job, &root, &mut |p| match p.kind {
-        ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+    let ran = run_job(&job, &root, &mut |p| match (p.kind, p.name.as_str()) {
+        (ConflictKind::FolderFolder, _) | (_, "c") => pick(Conflict::Replace, false),
         _ => Err(Error::Cancelled),
     });
     assert!(ran.out.cancelled);
@@ -1427,22 +1433,26 @@ fn cancelled_after_three(label: &str, kind: JobKind, forced_copy: bool) -> (Path
 }
 
 #[test]
-fn cancelling_a_same_disk_move_merge_says_how_far_it_got() {
-    let (root, r) = cancelled_after_three("cancel-toast", JobKind::Move, false);
+fn cancelling_a_same_disk_move_merge_says_what_it_merged_so_far() {
+    let (root, r) = cancelled_after_four("cancel-toast", JobKind::Move, false);
     let t = r.out.toast(JobKind::Move);
+    // The done toast's own words, with the counts recorded on Cancel.
+    assert_eq!(t.text, "Merged photos: 3 added, 1 replaced, then cancelled");
+    assert_eq!(t.tone, "info", "info, not a warning: nothing went wrong");
     assert_eq!(
-        t.text,
-        "Moved 3 of 5 items into photos before you cancelled"
+        crate::app::toast_glyph(t.tone),
+        "󰋽",
+        "not the success check"
     );
-    assert_eq!(t.tone, "", "info, not a warning: nothing went wrong");
+    assert_ne!(crate::app::toast_glyph(t.tone), crate::app::toast_glyph(""));
     assert!(!t.pinned);
     // What moved is listed first, then what did not.
     assert!(t.details[0].ends_with("— moved"), "{:?}", t.details);
     assert_eq!(
         t.details.iter().filter(|d| d.ends_with("— moved")).count(),
-        3
+        4
     );
-    for moved in ["photos/a", "photos/b", "photos/new"] {
+    for moved in ["photos/a", "photos/b", "photos/c", "photos/new"] {
         assert!(
             t.details.contains(&format!("{moved} — moved")),
             "{moved} is listed as moved: {:?}",
@@ -1464,7 +1474,7 @@ fn cancelling_a_same_disk_move_merge_says_how_far_it_got() {
 }
 
 #[test]
-fn a_cancelled_move_merge_that_moved_nothing_keeps_the_old_toast() {
+fn a_cancelled_move_merge_that_moved_nothing_says_so() {
     let root = scratch("cancel-toast-none");
     put(&root.join("src"), &[("photos/sub/x", "new")]);
     put(&root.join("dest"), &[("photos/sub/x", "old")]);
@@ -1474,25 +1484,36 @@ fn a_cancelled_move_merge_that_moved_nothing_keeps_the_old_toast() {
     });
     assert!(r.out.cancelled && r.out.report.cancelled_merges.is_empty());
     let t = r.out.toast(JobKind::Move);
-    assert!(!t.text.contains("before you cancelled"), "{}", t.text);
+    assert_eq!(t.text, "Cancelled merging photos");
+    assert_eq!(t.tone, "info");
+    assert_eq!(crate::app::toast_glyph(t.tone), "󰋽");
     fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
 fn copy_and_cross_device_move_cancels_keep_their_toast() {
     // Both take everything back, so there is nothing to say about what moved.
-    for (label, kind, forced) in [
-        ("cancel-toast-copy", JobKind::Copy, false),
-        ("cancel-toast-xdev", JobKind::Move, true),
+    for (label, kind, forced, text) in [
+        (
+            "cancel-toast-copy",
+            JobKind::Copy,
+            false,
+            "Copied 0 items, then cancelled",
+        ),
+        (
+            "cancel-toast-xdev",
+            JobKind::Move,
+            true,
+            "Moved 0 items, then cancelled",
+        ),
     ] {
-        let (root, r) = cancelled_after_three(label, kind, forced);
-        assert!(r.out.report.cancelled_merges.is_empty(), "{label}");
-        let t = r.out.toast(kind);
+        let (root, r) = cancelled_after_four(label, kind, forced);
         assert!(
-            !t.text.contains("before you cancelled"),
-            "{label}: {}",
-            t.text
+            r.out.report.cancelled_merges.is_empty() && r.out.report.cancelled_merge.is_none(),
+            "{label}"
         );
+        let t = r.out.toast(kind);
+        assert_eq!(t.text, text, "{label}");
         assert_eq!(t.tone, "warning", "{label}");
         assert!(
             !t.details.iter().any(|d| d.ends_with("— moved")),

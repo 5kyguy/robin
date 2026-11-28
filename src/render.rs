@@ -150,6 +150,7 @@ pub fn scripted(view: &str) -> bool {
             | "merge-done"
             | "merge-move-cancelled"
             | "merge-move-cancelled-details"
+            | "merge-move-cancelled-none"
             | "merge-refused"
     )
 }
@@ -1775,39 +1776,62 @@ fn merge_scene(ui: &AppWindow, view: &str, root: &Path, home: &Path) -> Result<(
         }
         // A same-disk move merge cancelled at a clash: what already moved
         // stays moved, and the toast says how far it got.
-        "merge-move-cancelled" | "merge-move-cancelled-details" => {
-            // 45 photos in the incoming folder, so 48 items with the two
-            // dng and the 2026 folder; the one at IMG_0031 clashes.
-            for n in 12..=45 {
-                let at = downloads.join(format!("raw-exports/IMG_{n:04}.CR3"));
+        "merge-move-cancelled" | "merge-move-cancelled-details" | "merge-move-cancelled-none" => {
+            let none = view == "merge-move-cancelled-none";
+            if !none {
+                // 45 photos in the incoming folder, so 48 items with the
+                // two dng and the 2026 folder; the one at IMG_0031 clashes.
+                for n in 12..=45 {
+                    let at = downloads.join(format!("raw-exports/IMG_{n:04}.CR3"));
+                    std::fs::write(&at, vec![b'x'; 1_200]).map_err(|e| Error::io(&at, e))?;
+                }
+                let at = pictures.join("raw-exports/IMG_0031.CR3");
                 std::fs::write(&at, vec![b'x'; 1_200]).map_err(|e| Error::io(&at, e))?;
             }
-            let at = pictures.join("raw-exports/IMG_0031.CR3");
-            std::fs::write(&at, vec![b'x'; 1_200]).map_err(|e| Error::io(&at, e))?;
             app::go(downloads.clone());
             app::land_reads();
             select_row(ui, "raw-exports");
             ui.invoke_key("x".into(), true, false, false);
             app::go(pictures.clone());
             app::land_reads();
-            app::script_conflicts(Box::new(|_, p| match (p.kind, p.name.as_str()) {
-                (_, "IMG_0031.CR3") => Err(Error::Cancelled),
-                _ => Ok(ConflictChoice {
+            // Cancel at IMG_0031, or, for the none frame, at the first
+            // clash of all (2026/IMG_0412.jpg), before anything moved.
+            app::script_conflicts(Box::new(move |_, p| {
+                let stop = if none {
+                    p.kind != ConflictKind::FolderFolder
+                } else {
+                    p.name == "IMG_0031.CR3"
+                };
+                if stop {
+                    return Err(Error::Cancelled);
+                }
+                Ok(ConflictChoice {
                     action: Conflict::Replace,
                     apply_all: false,
-                }),
+                })
             }));
             ui.invoke_key("v".into(), true, false, false);
             app::land_reads();
             check(
                 "toast",
                 ui.get_toast_text().to_string(),
-                "Moved 31 of 48 items into raw-exports before you cancelled",
+                if none {
+                    "Cancelled merging raw-exports"
+                } else {
+                    "Merged raw-exports: 31 added, 1 replaced, then cancelled"
+                },
             )?;
-            check("tone", ui.get_toast_tone().to_string(), "")?;
-            if downloads.join("raw-exports/IMG_0001.CR3").exists()
-                || !pictures.join("raw-exports/IMG_0001.CR3").is_file()
-                || !downloads.join("raw-exports/IMG_0031.CR3").is_file()
+            check("tone", ui.get_toast_tone().to_string(), "info")?;
+            check(
+                "glyph",
+                ui.get_toast_glyph().to_string(),
+                app::toast_glyph("info"),
+            )?;
+            let moved = pictures.join("raw-exports/IMG_0001.CR3").is_file();
+            let left = downloads.join("raw-exports/IMG_0001.CR3").exists();
+            if none == moved
+                || none != left
+                || !downloads.join("raw-exports/IMG_0031.CR3").is_file() && !none
             {
                 return Err(Error::Message("the move didn't stop where it said".into()));
             }

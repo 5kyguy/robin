@@ -407,7 +407,7 @@ pub struct Outcome {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toast {
-    /// "" for neutral, "warning", or "danger".
+    /// "" for neutral, "info", "warning", or "danger".
     pub tone: &'static str,
     pub text: String,
     pub details: Vec<String>,
@@ -509,10 +509,10 @@ impl Outcome {
             text = format!("{text}, then cancelled");
         }
         // A cancelled same-disk merge keeps what already moved, and says
-        // so: the outermost folder's counts, what moved first, then what
-        // didn't make it.
+        // so in the done toast's own words, with what moved first in the
+        // details and then what didn't make it.
         if self.cancelled && self.failed.is_empty() {
-            if let Some(m) = self.report.cancelled_merges.last() {
+            if let Some(t) = &self.report.cancelled_merge {
                 let levels = &self.report.cancelled_merges;
                 let mut details = Vec::new();
                 for level in levels {
@@ -528,14 +528,14 @@ impl Outcome {
                 rest.skipped.retain(|s| !covered.contains(&&s.path));
                 details.extend(rest.details());
                 details.extend(self.report.leftovers.iter().cloned());
+                let text = if t.added + t.replaced > 0 {
+                    format!("{}, then cancelled", merged_text(std::slice::from_ref(t)))
+                } else {
+                    format!("Cancelled merging {}", t.name)
+                };
                 return Toast {
-                    tone: "",
-                    text: format!(
-                        "Moved {} of {} into {} before you cancelled",
-                        m.merged,
-                        count(m.total),
-                        m.into
-                    ),
+                    tone: "info",
+                    text,
                     details,
                     pinned: false,
                     undo: false,
@@ -1080,6 +1080,7 @@ fn merge(into: &mut TransferReport, from: TransferReport) {
     into.left_behind.extend(from.left_behind);
     into.merges.extend(from.merges);
     into.cancelled_merges.extend(from.cancelled_merges);
+    into.cancelled_merge = from.cancelled_merge.or(into.cancelled_merge.take());
     into.leftovers.extend(from.leftovers);
     into.merged.extend(from.merged);
     into.placed.extend(from.placed);
