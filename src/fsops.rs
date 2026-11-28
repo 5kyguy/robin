@@ -770,6 +770,9 @@ pub struct TransferReport {
     pub copied: Vec<Copied>,
     /// Merges an error stopped partway, innermost first.
     pub merges: Vec<PartialMerge>,
+    /// Same-disk merges a cancel stopped after some items had moved,
+    /// innermost first. A copy takes everything back and never lands here.
+    pub cancelled_merges: Vec<PartialMerge>,
     /// Things a cancel or error cleanup landed but couldn't take back.
     pub leftovers: Vec<String>,
     /// Folders merged into an existing one, for the done toast.
@@ -808,6 +811,9 @@ pub struct PartialMerge {
     /// Items that weren't merged at all. merged + skipped + partly +
     /// missing is the total.
     pub missing: Vec<String>,
+    /// What had moved at this level, as paths inside the destination
+    /// (a cancelled same-disk move keeps them).
+    pub moved_list: Vec<String>,
 }
 
 /// A source entry copied in full, and which inode it was, so removing the
@@ -1438,6 +1444,7 @@ fn merge_level(
     listing.sort_by(|a, b| a.name.cmp(&b.name));
     let mut level = Level::default();
     let merges_before = opts.report.merges.len();
+    let cancelled_before = opts.report.cancelled_merges.len();
     let mut all = true;
     let walked = (|| -> Result<()> {
         for (i, entry) in listing.iter().enumerate() {
@@ -1475,13 +1482,32 @@ fn merge_level(
                 }
             } else {
                 level.merged += 1;
+                level
+                    .moved_list
+                    .push(here.join(&entry.name).display().to_string());
             }
         }
         Ok(())
     })();
     if let Err(err) = &walked {
-        if !matches!(err, Error::Cancelled) && !listing.is_empty() {
-            push_partial(opts, here, err, &listing, &mut level, merges_before);
+        if !matches!(err, Error::Cancelled) {
+            if !listing.is_empty() {
+                push_partial(opts, here, err, &listing, &mut level, merges_before, false);
+            }
+        } else if level.merged > 0
+            || !level.partly.is_empty()
+            || opts.report.cancelled_merges.len() > cancelled_before
+        {
+            // What moved stays moved: say how far it got.
+            push_partial(
+                opts,
+                here,
+                err,
+                &listing,
+                &mut level,
+                cancelled_before,
+                true,
+            );
         }
     }
     walked.map(|()| all)
@@ -1965,9 +1991,10 @@ fn move_directory_inner(
                 skipped: std::mem::take(&mut skipped),
                 covers: std::mem::take(&mut covers),
                 partly: std::mem::take(&mut partly_kids),
+                moved_list: Vec::new(),
                 stopped_at,
             };
-            push_partial(opts, &here, err, &listing, &mut level, merges_before);
+            push_partial(opts, &here, err, &listing, &mut level, merges_before, false);
         }
     }
     // A Cancel takes back what this job landed here. Any other error does
@@ -2039,6 +2066,7 @@ struct Level {
     skipped: Vec<String>,
     covers: Vec<PathBuf>,
     partly: Vec<String>,
+    moved_list: Vec<String>,
     stopped_at: usize,
 }
 
@@ -2050,13 +2078,19 @@ fn push_partial(
     listing: &[crate::safety::Dirent],
     level: &mut Level,
     merges_before: usize,
+    cancelled: bool,
 ) {
     let named = |e: &crate::safety::Dirent| here.join(&e.name).display().to_string();
     // The failing child is partly merged when a merge inside it already
     // reported how far it got.
-    let partly = opts.report.merges.len() > merges_before;
+    let stopped = if cancelled {
+        &opts.report.cancelled_merges
+    } else {
+        &opts.report.merges
+    };
+    let partly = stopped.len() > merges_before;
     let (failing, rest) = listing[level.stopped_at..].split_first().unzip();
-    opts.report.merges.push(PartialMerge {
+    let entry = PartialMerge {
         into: here.display().to_string(),
         merged: level.merged,
         total: listing.len(),
@@ -2073,7 +2107,13 @@ fn push_partial(
             .chain(rest.into_iter().flatten())
             .map(named)
             .collect(),
-    });
+        moved_list: std::mem::take(&mut level.moved_list),
+    };
+    if cancelled {
+        opts.report.cancelled_merges.push(entry);
+    } else {
+        opts.report.merges.push(entry);
+    }
 }
 
 /// Where a removable volume keeps its trash.

@@ -1392,3 +1392,113 @@ fn cancelling_mid_move_merge_leaves_every_item_whole_on_one_side() {
     no_partials(&dest);
     fs::remove_dir_all(&root).unwrap();
 }
+
+/// A tree where a move of `photos` renames `a`, `b` and `new`, then asks
+/// about the clash on `sub/x`, and the answer is Cancel.
+fn cancelled_after_three(label: &str, kind: JobKind, forced_copy: bool) -> (PathBuf, Ran) {
+    let root = scratch(label);
+    put(
+        &root.join("src"),
+        &[
+            ("photos/a", "A"),
+            ("photos/b", "B"),
+            ("photos/z", "Z"),
+            ("photos/new/n", "N"),
+            ("photos/sub/x", "new"),
+        ],
+    );
+    put(
+        &root.join("dest"),
+        &[("photos/sub/x", "old"), ("photos/keep", "K")],
+    );
+    let mut job = Job::new(
+        kind,
+        &root.join("src"),
+        vec!["photos".into()],
+        &root.join("dest"),
+    );
+    job.src_media = forced_copy;
+    let ran = run_job(&job, &root, &mut |p| match p.kind {
+        ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+        _ => Err(Error::Cancelled),
+    });
+    assert!(ran.out.cancelled);
+    (root, ran)
+}
+
+#[test]
+fn cancelling_a_same_disk_move_merge_says_how_far_it_got() {
+    let (root, r) = cancelled_after_three("cancel-toast", JobKind::Move, false);
+    let t = r.out.toast(JobKind::Move);
+    assert_eq!(
+        t.text,
+        "Moved 3 of 5 items into photos before you cancelled"
+    );
+    assert_eq!(t.tone, "", "info, not a warning: nothing went wrong");
+    assert!(!t.pinned);
+    // What moved is listed first, then what did not.
+    assert!(t.details[0].ends_with("— moved"), "{:?}", t.details);
+    assert_eq!(
+        t.details.iter().filter(|d| d.ends_with("— moved")).count(),
+        3
+    );
+    for moved in ["photos/a", "photos/b", "photos/new"] {
+        assert!(
+            t.details.contains(&format!("{moved} — moved")),
+            "{moved} is listed as moved: {:?}",
+            t.details
+        );
+    }
+    for left in ["photos/sub", "photos/z"] {
+        assert!(
+            t.details.contains(&format!("{left} — not moved")),
+            "{left} is listed as not moved: {:?}",
+            t.details
+        );
+    }
+    assert!(
+        !t.details.iter().any(|d| d.contains("photos/keep")),
+        "what was already there is not listed"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_cancelled_move_merge_that_moved_nothing_keeps_the_old_toast() {
+    let root = scratch("cancel-toast-none");
+    put(&root.join("src"), &[("photos/sub/x", "new")]);
+    put(&root.join("dest"), &[("photos/sub/x", "old")]);
+    let r = run(JobKind::Move, &root, &["photos"], |p| match p.kind {
+        ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+        _ => Err(Error::Cancelled),
+    });
+    assert!(r.out.cancelled && r.out.report.cancelled_merges.is_empty());
+    let t = r.out.toast(JobKind::Move);
+    assert!(!t.text.contains("before you cancelled"), "{}", t.text);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn copy_and_cross_device_move_cancels_keep_their_toast() {
+    // Both take everything back, so there is nothing to say about what moved.
+    for (label, kind, forced) in [
+        ("cancel-toast-copy", JobKind::Copy, false),
+        ("cancel-toast-xdev", JobKind::Move, true),
+    ] {
+        let (root, r) = cancelled_after_three(label, kind, forced);
+        assert!(r.out.report.cancelled_merges.is_empty(), "{label}");
+        let t = r.out.toast(kind);
+        assert!(
+            !t.text.contains("before you cancelled"),
+            "{label}: {}",
+            t.text
+        );
+        assert_eq!(t.tone, "warning", "{label}");
+        assert!(
+            !t.details.iter().any(|d| d.ends_with("— moved")),
+            "{label}: {:?}",
+            t.details
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

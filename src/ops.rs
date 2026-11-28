@@ -508,6 +508,40 @@ impl Outcome {
         if self.cancelled {
             text = format!("{text}, then cancelled");
         }
+        // A cancelled same-disk merge keeps what already moved, and says
+        // so: the outermost folder's counts, what moved first, then what
+        // didn't make it.
+        if self.cancelled && self.failed.is_empty() {
+            if let Some(m) = self.report.cancelled_merges.last() {
+                let levels = &self.report.cancelled_merges;
+                let mut details = Vec::new();
+                for level in levels {
+                    details.extend(level.moved_list.iter().map(|p| format!("{p} — moved")));
+                }
+                for level in levels {
+                    details.extend(level.partly.iter().map(|p| format!("{p} — partly moved")));
+                    details.extend(level.missing.iter().map(|p| format!("{p} — not moved")));
+                    details.extend(level.skipped.iter().cloned());
+                }
+                let covered: Vec<_> = levels.iter().flat_map(|m| &m.covers).collect();
+                let mut rest = self.report.clone();
+                rest.skipped.retain(|s| !covered.contains(&&s.path));
+                details.extend(rest.details());
+                details.extend(self.report.leftovers.iter().cloned());
+                return Toast {
+                    tone: "",
+                    text: format!(
+                        "Moved {} of {} into {} before you cancelled",
+                        m.merged,
+                        count(m.total),
+                        m.into
+                    ),
+                    details,
+                    pinned: false,
+                    undo: false,
+                };
+            }
+        }
         // An error that stopped a merge partway says how far the merge
         // it happened in got; the error is pinned above what didn't make
         // it, then the rest of the job's details.
@@ -1045,6 +1079,7 @@ fn merge(into: &mut TransferReport, from: TransferReport) {
     into.skipped.extend(from.skipped);
     into.left_behind.extend(from.left_behind);
     into.merges.extend(from.merges);
+    into.cancelled_merges.extend(from.cancelled_merges);
     into.leftovers.extend(from.leftovers);
     into.merged.extend(from.merged);
     into.placed.extend(from.placed);
