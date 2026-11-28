@@ -8081,11 +8081,7 @@ pub fn conflict_props(ui: &AppWindow, ask: &ConflictAsk, apply_all: bool) {
     ui.set_conflict_existing_badge2(at(&existing, 1));
     ui.set_conflict_incoming_badge(at(&incoming, 0));
     ui.set_conflict_incoming_badge2(at(&incoming, 1));
-    let both = if existing_dir {
-        format!("{} (2)", p.name)
-    } else {
-        keep_both_name(&p.name)
-    };
+    let both = keep_both_name(&p.name, incoming_dir);
     ui.set_conflict_hint(format!("Keep both saves it as {both}").into());
     ui.set_conflict_note(
         if p.can_replace() {
@@ -8181,14 +8177,21 @@ pub fn cancel_note(folders: bool) -> &'static str {
 /// The dialog's title: a folder is named as one, since the clash may be
 /// deep inside a merge and the path line says where.
 pub fn conflict_title(dest: &str, p: &ConflictPrompt) -> String {
+    // Inside a merge the clash is in the folder holding it, not the
+    // folder the job pastes into.
+    let holder = p
+        .rel
+        .as_deref()
+        .and_then(|rel| Path::new(rel).parent()?.file_name()?.to_str())
+        .unwrap_or(dest);
     let existing_folder = matches!(
         p.kind,
         ConflictKind::FolderFolder | ConflictKind::FolderFile
     );
     if existing_folder {
-        format!("{dest} already has a folder “{}”", p.name)
+        format!("{holder} already has a folder “{}”", p.name)
     } else {
-        format!("{dest} already has “{}”", p.name)
+        format!("{holder} already has “{}”", p.name)
     }
 }
 
@@ -8264,12 +8267,10 @@ pub fn side_badges(p: &ConflictPrompt) -> (Vec<&'static str>, Vec<&'static str>)
     (keep([newer.0, larger.0]), keep([newer.1, larger.1]))
 }
 
-/// The first name Keep both tries: "photo (2).jpg".
-pub fn keep_both_name(name: &str) -> String {
-    match name.rfind('.') {
-        Some(i) if i > 0 => format!("{} (2){}", &name[..i], &name[i..]),
-        _ => format!("{name} (2)"),
-    }
+/// The first name Keep both tries: "photo (2).jpg", or "v1.2 (2)" for a
+/// folder. The same function names the real copy.
+pub fn keep_both_name(name: &str, is_dir: bool) -> String {
+    fsops::keep_both_name(name, is_dir, 2)
 }
 
 fn with_state(f: impl FnOnce(AppWindow, &Shared)) {
@@ -10265,8 +10266,8 @@ mod tests {
             ..prompt()
         };
         assert_eq!(side_badges(&same), (vec![], vec![]));
-        assert_eq!(keep_both_name("dune.jpg"), "dune (2).jpg");
-        assert_eq!(keep_both_name(".bashrc"), ".bashrc (2)");
+        assert_eq!(keep_both_name("dune.jpg", false), "dune (2).jpg");
+        assert_eq!(keep_both_name(".bashrc", false), ".bashrc (2)");
     }
 
     #[test]

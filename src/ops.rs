@@ -1012,13 +1012,23 @@ fn keep_both(_: &fsops::ConflictPrompt) -> Result<ConflictChoice> {
     })
 }
 
+/// Whether both paths are one folder, however they are spelled.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a == b
+        || matches!((std::fs::metadata(a), std::fs::metadata(b)),
+            (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+}
+
 /// Refuse when the destination is the item itself or anywhere inside it.
 /// Compares device and inode up the destination's real parent chain, so a
 /// symlinked or `..`-laden path into the folder is still caught.
 fn into_itself(job: &Job, name: &OsStr) -> Result<()> {
     if inside(&job.src.join(name), &job.dest) {
         // A same-named folder over there means this was a merge.
-        let merge = std::fs::symlink_metadata(job.dest.join(name)).is_ok_and(|m| m.is_dir());
+        // So is dropping a folder onto itself.
+        let merge = same_folder(&job.src.join(name), &job.dest)
+            || std::fs::symlink_metadata(job.dest.join(name)).is_ok_and(|m| m.is_dir());
         return Err(if merge {
             Error::SelfMerge(name.to_string_lossy().into_owned())
         } else {
@@ -1047,6 +1057,16 @@ fn copy_one(
 ) -> Result<()> {
     into_itself(job, name)?;
     let mut report = TransferReport::default();
+    // Pasted back where it came from, an item can only clash with itself:
+    // it duplicates ("raw-exports (2)") without asking, file or folder.
+    let here = same_folder(&job.src, &job.dest);
+    let mut own = ConflictPolicy::new();
+    let mut duplicate = |_: &fsops::ConflictPrompt| keep_both(&fsops::ConflictPrompt::default());
+    let (policy, ask): (&mut ConflictPolicy, &mut Ask<'_>) = if here {
+        (&mut own, &mut duplicate)
+    } else {
+        (&mut *opts.policy, &mut *opts.ask)
+    };
     let result = fsops::copy_instead_into(
         src,
         name,
@@ -1054,8 +1074,8 @@ fn copy_one(
         name,
         CopyOpts {
             cancel: opts.cancel,
-            policy: &mut *opts.policy,
-            ask: &mut *opts.ask,
+            policy,
+            ask,
             plain: opts.plain,
         },
         &mut report,

@@ -140,6 +140,7 @@ pub fn known(view: &str) -> bool {
             | "merge-fallback"
             | "merge-mixed"
             | "merge-self"
+            | "merge-keep-both-dotted"
             | "merge-done"
             | "merge-refused"
             | "move-refused-many"
@@ -432,8 +433,12 @@ fn apply_scene(ui: &AppWindow, view: &str) {
             "confirm-delete-permanent" => "delete",
             "conflict" => "conflict",
             "conflict-all" => "conflict-all",
-            "conflict-live" | "merge-dialog" | "merge-nested-file" | "merge-fallback"
-            | "merge-mixed" | "merge-self" => "conflict-live",
+            "conflict-live"
+            | "merge-dialog"
+            | "merge-nested-file"
+            | "merge-fallback"
+            | "merge-mixed"
+            | "merge-keep-both-dotted" => "conflict-live",
             "progress-1" => "progress-1",
             "progress-3" => "progress-3",
             "progress-error" => "progress-error",
@@ -1755,7 +1760,11 @@ fn fileops_scene(ui: &AppWindow, view: &str) {
             ui.set_toast_action("".into());
             crate::app::set_toast_rows(ui, &crate::app::detail_rows(&[], false, false));
         }
-        "merge-dialog" | "merge-nested-file" | "merge-fallback" | "merge-mixed" | "merge-self" => {
+        "merge-dialog"
+        | "merge-nested-file"
+        | "merge-fallback"
+        | "merge-mixed"
+        | "merge-keep-both-dotted" => {
             use crate::fsops::{ConflictKind, ConflictPrompt, MergeCount};
             let prompt = match view {
                 "merge-nested-file" => ConflictPrompt {
@@ -1781,7 +1790,12 @@ fn fileops_scene(ui: &AppWindow, view: &str) {
                     ..Default::default()
                 },
                 _ => ConflictPrompt {
-                    name: "raw-exports".into(),
+                    name: if view == "merge-keep-both-dotted" {
+                        "v1.2"
+                    } else {
+                        "raw-exports"
+                    }
+                    .into(),
                     kind: ConflictKind::FolderFolder,
                     existing_size: 4096,
                     existing_mtime: 1_792_000_000,
@@ -1797,7 +1811,6 @@ fn fileops_scene(ui: &AppWindow, view: &str) {
                         }),
                     },
                     of_kind: (view != "merge-fallback").then_some(3),
-                    same_item: view == "merge-self",
                     ..Default::default()
                 },
             };
@@ -1808,8 +1821,13 @@ fn fileops_scene(ui: &AppWindow, view: &str) {
             crate::app::conflict_props(ui, &ask, false);
             ui.set_dialog_focus(1);
         }
-        "merge-done" | "merge-refused" => {
-            let out = if view == "merge-done" {
+        "merge-done" | "merge-refused" | "merge-self" => {
+            let out = if view == "merge-self" {
+                crate::ops::Outcome {
+                    done: 1,
+                    ..Default::default()
+                }
+            } else if view == "merge-done" {
                 crate::ops::Outcome {
                     done: 1,
                     report: crate::fsops::TransferReport {

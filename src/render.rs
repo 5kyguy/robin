@@ -145,6 +145,7 @@ pub fn scripted(view: &str) -> bool {
             | "merge-fallback"
             | "merge-mixed"
             | "merge-self"
+            | "merge-keep-both-dotted"
             | "merge-done"
             | "merge-refused"
     )
@@ -1635,7 +1636,7 @@ fn merge_scene(ui: &AppWindow, view: &str, root: &Path, home: &Path) -> Result<(
             check(
                 "title",
                 ui.get_conflict_title().to_string(),
-                "Pictures already has “IMG_0412.jpg”",
+                "2026 already has “IMG_0412.jpg”",
             )?;
             check(
                 "path",
@@ -1668,22 +1669,55 @@ fn merge_scene(ui: &AppWindow, view: &str, root: &Path, home: &Path) -> Result<(
                 ));
             }
         }
-        // Pasting a copy where it came from: it can't merge into itself.
+        // Pasting a folder back where it came from: no dialog, a copy
+        // beside it called "raw-exports (2)".
         "merge-self" => {
-            let p = capture(&copy_in(&pictures, &pictures), &|p| {
-                p.kind == ConflictKind::FolderFolder
-            })?;
+            select_row(ui, "raw-exports");
+            ui.invoke_key("c".into(), true, false, false);
+            app::script_conflicts(Box::new(|_, p| {
+                Err(Error::Message(format!("asked about {}", p.name)))
+            }));
+            ui.invoke_key("v".into(), true, false, false);
+            app::land_reads();
+            check("toast", ui.get_toast_text().to_string(), "Copied 1 item")?;
+            let copy = pictures.join("raw-exports (2)");
+            for n in [
+                "dune-sunset-0412.dng",
+                "2026/IMG_0412.jpg",
+                "2026/raw-exports/keep",
+            ] {
+                if !copy.join(n).is_file() || !pictures.join("raw-exports").join(n).is_file() {
+                    return Err(Error::Message(format!("{n} is not on both sides")));
+                }
+            }
+        }
+        // A folder with a dot in its name: Keep both appends the number,
+        // "v1.2 (2)", the way the copy will be named.
+        "merge-keep-both-dotted" => {
+            for rel in ["Downloads/v1.2/notes.txt", "Pictures/v1.2/notes.txt"] {
+                let at = home.join(rel);
+                std::fs::create_dir_all(at.parent().unwrap()).map_err(|e| Error::io(&at, e))?;
+                std::fs::write(&at, b"notes").map_err(|e| Error::io(&at, e))?;
+            }
+            crate::fixture::freeze_times(root, FIXTURE_MTIME)?;
+            let job = Job::new(
+                JobKind::Copy,
+                &downloads,
+                vec![std::ffi::OsString::from("v1.2")],
+                &pictures,
+            );
+            let p = capture(&job, &|p| p.kind == ConflictKind::FolderFolder)?;
             show(p, "Pictures");
             check(
-                "counts",
-                ui.get_conflict_counts().to_string(),
-                "Can't merge raw-exports into itself",
+                "title",
+                ui.get_conflict_title().to_string(),
+                "Pictures already has a folder “v1.2”",
             )?;
-            if ui.get_conflict_replace_enabled() {
-                return Err(Error::Message(
-                    "Merge is dimmed for a folder and itself".into(),
-                ));
-            }
+            check(
+                "keep both",
+                ui.get_conflict_hint().to_string(),
+                "Keep both saves it as v1.2 (2)",
+            )?;
         }
         // A real copy and paste, merging, replacing one file and
         // skipping the rest.

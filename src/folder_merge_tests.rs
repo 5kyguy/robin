@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::app::{apply_label, conflict_title, counts_line};
+use crate::app::{apply_label, conflict_title, counts_line, keep_both_name};
 use crate::error::{Error, Result};
 use crate::fsops::{self, Cancel, Conflict, ConflictChoice, ConflictKind, ConflictPrompt};
 use crate::ops::{self, Env, Job, JobKind, Outcome};
@@ -729,29 +729,6 @@ fn a_folder_can_not_merge_into_itself_or_one_of_its_subfolders() {
         fs::remove_dir_all(&root).unwrap();
     }
 
-    // A copy pasted where it came from clashes with itself: the dialog
-    // keeps Keep both and dims Merge.
-    let root = scratch("self-here");
-    put(&root, &[("photos/a", "A")]);
-    let job = Job::new(JobKind::Copy, &root, vec!["photos".into()], &root);
-    let r = run_job(&job, &root, &mut |_| pick(Conflict::Rename, false));
-    let p = &r.asked[0];
-    assert!(p.same_item && !p.can_replace());
-    assert_eq!(counts_line(p), "Can't merge photos into itself");
-    assert_eq!(tree(&root)["photos (2)/a"], "A", "Keep both duplicates it");
-    // A Merge that gets through anyway (a remembered answer) is refused.
-    let r = run_job(&job, &root, &mut |_| pick(Conflict::Replace, false));
-    assert_eq!(r.out.self_merges, ["photos"]);
-    assert_eq!(
-        r.out.toast(JobKind::Copy).text,
-        "Can't merge photos into itself"
-    );
-    assert_eq!(
-        tree(&root).len(),
-        4,
-        "photos, photos/a, photos (2), photos (2)/a"
-    );
-
     // Beside another item that copied, it is one failure among the results.
     let root = scratch("self-beside");
     put(
@@ -896,4 +873,170 @@ fn a_replace_inside_a_merge_onto_a_phone_that_refuses_rename_keeps_the_original(
     assert_eq!(dest["photos/clash"], "old", "never deleted first");
     no_partials(&dest);
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_nested_file_clash_is_titled_by_the_folder_that_holds_it() {
+    let nested = |rel: &str| ConflictPrompt {
+        name: "IMG_0412.jpg".into(),
+        kind: ConflictKind::FileFile,
+        rel: Some(rel.into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        conflict_title("Pictures", &nested("raw-exports/2026/IMG_0412.jpg")),
+        "2026 already has “IMG_0412.jpg”"
+    );
+    assert_eq!(
+        conflict_title("Pictures", &nested("raw-exports/IMG_0412.jpg")),
+        "raw-exports already has “IMG_0412.jpg”"
+    );
+    // Outside a merge it is still the folder pasted into.
+    assert_eq!(
+        conflict_title(
+            "Pictures",
+            &ConflictPrompt {
+                rel: None,
+                ..nested("")
+            }
+        ),
+        "Pictures already has “IMG_0412.jpg”"
+    );
+
+    // And a real walk hands the dialog that path.
+    let root = scratch("nested-title");
+    put(
+        &root,
+        &[
+            ("src/raw-exports/2026/IMG_0412.jpg", "new"),
+            ("dest/raw-exports/2026/IMG_0412.jpg", "old"),
+        ],
+    );
+    let r = run(
+        JobKind::Copy,
+        &root,
+        &["raw-exports"],
+        merge_then(Conflict::Skip),
+    );
+    let p = r
+        .asked
+        .iter()
+        .find(|p| p.kind == ConflictKind::FileFile)
+        .unwrap();
+    assert_eq!(p.rel.as_deref(), Some("raw-exports/2026/IMG_0412.jpg"));
+    assert_eq!(conflict_title("dest", p), "2026 already has “IMG_0412.jpg”");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn pasting_back_where_it_came_from_duplicates_without_asking() {
+    let root = scratch("same-parent");
+    put(
+        &root,
+        &[
+            ("raw-exports/2026/IMG_0412.jpg", "A"),
+            ("v1.2/notes", "N"),
+            ("IMG_0412.jpg", "P"),
+        ],
+    );
+    // A second spelling of the same folder, through a symlink.
+    let alias = std::env::temp_dir().join(format!("robin-merge-alias-{}", std::process::id()));
+    let _ = fs::remove_file(&alias);
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    for dest in [&root, &alias] {
+        let job = Job::new(
+            JobKind::Copy,
+            &root,
+            vec!["raw-exports".into(), "v1.2".into(), "IMG_0412.jpg".into()],
+            dest,
+        );
+        let r = run_job(&job, &root, &mut |p| {
+            panic!("no dialog for a paste in place, got {}", p.name)
+        });
+        assert!(r.asked.is_empty() && r.out.failed.is_empty(), "{:?}", r.out);
+        assert!(r.out.self_merges.is_empty());
+        assert_eq!(r.out.toast(JobKind::Copy).text, "Copied 3 items");
+    }
+    let t = tree(&root);
+    assert_eq!(t["raw-exports (2)/2026/IMG_0412.jpg"], "A");
+    assert_eq!(t["v1.2 (2)/notes"], "N");
+    assert_eq!(t["IMG_0412 (2).jpg"], "P");
+    // The second paste took the next free numbers, and nothing was lost.
+    assert_eq!(t["raw-exports (3)/2026/IMG_0412.jpg"], "A");
+    assert_eq!(t["v1.2 (3)/notes"], "N");
+    assert_eq!(t["IMG_0412 (3).jpg"], "P");
+    assert_eq!(t["raw-exports/2026/IMG_0412.jpg"], "A");
+    no_partials(&t);
+    fs::remove_file(&alias).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn dropping_a_folder_onto_itself_or_a_subfolder_is_still_refused() {
+    let root = scratch("drop-self");
+    put(
+        &root,
+        &[
+            ("raw-exports/2026/raw-exports/keep", "K"),
+            ("raw-exports/y", "Y"),
+        ],
+    );
+    let before = tree(&root);
+    for onto in ["raw-exports", "raw-exports/2026"] {
+        let job = Job::new(
+            JobKind::Copy,
+            &root,
+            vec!["raw-exports".into()],
+            &root.join(onto),
+        );
+        let r = run_job(&job, &root, &mut |_| panic!("refused, not asked"));
+        assert_eq!(r.out.self_merges, ["raw-exports"], "onto {onto}");
+        assert_eq!(
+            r.out.toast(JobKind::Copy).text,
+            "Can't merge raw-exports into itself"
+        );
+        assert_eq!(tree(&root), before);
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn keep_both_names_a_folder_with_a_dot_by_its_whole_name() {
+    // One function names both the preview and the copy.
+    assert_eq!(keep_both_name("v1.2", true), "v1.2 (2)");
+    assert_eq!(keep_both_name("IMG_0412.jpg", false), "IMG_0412 (2).jpg");
+    assert_eq!(keep_both_name(".bashrc", false), ".bashrc (2)");
+    assert_eq!(fsops::keep_both_name("v1.2", true, 3), "v1.2 (3)");
+    assert_eq!(fsops::keep_both_name("a.tar.gz", false, 3), "a.tar (3).gz");
+
+    // The real result, for a copy and for a move, folder and file alike.
+    for kind in BOTH {
+        let root = scratch("dotted");
+        put(
+            &root,
+            &[
+                ("src/v1.2/new", "new"),
+                ("dest/v1.2/old", "old"),
+                ("src/IMG_0412.jpg", "new"),
+                ("dest/IMG_0412.jpg", "old"),
+            ],
+        );
+        let r = run(kind, &root, &["v1.2", "IMG_0412.jpg"], |p| {
+            let (_, dir) = (&p.name, p.kind == ConflictKind::FolderFolder);
+            assert_eq!(
+                keep_both_name(&p.name, dir),
+                if dir { "v1.2 (2)" } else { "IMG_0412 (2).jpg" },
+                "the preview"
+            );
+            pick(Conflict::Rename, false)
+        });
+        assert_eq!(r.asked.len(), 2, "{kind:?}");
+        let t = tree(&root.join("dest"));
+        assert_eq!(t["v1.2 (2)/new"], "new", "{kind:?}: {t:?}");
+        assert_eq!(t["v1.2/old"], "old");
+        assert_eq!(t["IMG_0412 (2).jpg"], "new");
+        assert_eq!(t["IMG_0412.jpg"], "old");
+        assert!(!t.keys().any(|k| k.starts_with("v1 (2)")), "{t:?}");
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

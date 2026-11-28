@@ -476,7 +476,7 @@ pub fn copy_file(
         )
         .map_err(|e| Error::from_errno(&dest_name, e))?;
     } else {
-        land_keep_both(dest_parent, to, dest_name, |c| {
+        land_keep_both(dest_parent, to, dest_name, false, |c| {
             rename_noreplace(dest_parent.as_fd(), &guard.name, dest_parent.as_fd(), c)
         })?;
     }
@@ -1297,9 +1297,13 @@ fn rename_to_fresh(
     to: &std::ffi::OsStr,
 ) -> Result<CopyOutcome> {
     let from_c = component(from)?;
-    land_keep_both(dest_parent, to, fresh_name(dest_parent, to)?, |c| {
-        rename_noreplace(parent.as_fd(), &from_c, dest_parent.as_fd(), c)
-    })?;
+    land_keep_both(
+        dest_parent,
+        to,
+        fresh_name(dest_parent, to, true)?,
+        true,
+        |c| rename_noreplace(parent.as_fd(), &from_c, dest_parent.as_fd(), c),
+    )?;
     Ok(CopyOutcome::Copied)
 }
 
@@ -1413,7 +1417,7 @@ fn move_symlink(
         .map_err(|e| Error::from_errno(&dest_name, e))?;
         dest_name
     } else {
-        land_keep_both(dest_parent, to, dest_name, |c| {
+        land_keep_both(dest_parent, to, dest_name, false, |c| {
             rename_noreplace(dest_parent.as_fd(), &guard.name, dest_parent.as_fd(), c)
         })?
     };
@@ -1598,7 +1602,7 @@ fn move_directory_inner(
         }
         (dest_name, false)
     } else {
-        let name = land_keep_both(dest_parent, to, dest_name, |c| {
+        let name = land_keep_both(dest_parent, to, dest_name, true, |c| {
             rustix::fs::mkdirat(
                 dest_parent.as_fd(),
                 c.as_c_str(),
@@ -2287,7 +2291,7 @@ pub fn restore_asking(
     match settle_conflict(&files, stored, dest_parent, name, opts)? {
         Conflict::Skip => Ok(Restored::Skipped),
         Conflict::Rename => {
-            let fresh = fresh_name(dest_parent, name)?;
+            let fresh = fresh_name(dest_parent, name, is_directory(&files, stored)?)?;
             restore_from_trash(trash, stored, dest_parent, &fresh).map(|()| Restored::Restored)
         }
         Conflict::Replace => {
@@ -2370,7 +2374,7 @@ fn resolve_dest_name(
             replace: true,
         })),
         Conflict::Rename => Ok(Some(DestName {
-            name: fresh_name(dest_parent, to)?,
+            name: fresh_name(dest_parent, to, is_dir(incoming.st_mode))?,
             replace: false,
         })),
     }
@@ -2578,6 +2582,7 @@ fn land_keep_both(
     dest_parent: &DirFd,
     base: &std::ffi::OsStr,
     first: std::ffi::OsString,
+    folder: bool,
     mut op: impl FnMut(&std::ffi::CString) -> std::result::Result<(), Errno>,
 ) -> Result<std::ffi::OsString> {
     let mut name = first;
@@ -2613,7 +2618,7 @@ fn land_keep_both(
                 });
                 return Ok(name);
             }
-            Err(Errno::EXIST) => name = fresh_name(dest_parent, base)?,
+            Err(Errno::EXIST) => name = fresh_name(dest_parent, base, folder)?,
             Err(err) => return Err(Error::from_errno(&name, err)),
         }
     }
@@ -2870,17 +2875,23 @@ fn replace_or_rename(
         }
         Conflict::Rename => {
             let from_c = component(from)?;
-            land_keep_both(dest_parent, to, fresh_name(dest_parent, to)?, |c| {
-                rename_noreplace(parent.as_fd(), &from_c, dest_parent.as_fd(), c)
-            })?;
+            let dir = is_directory(parent, from)?;
+            land_keep_both(
+                dest_parent,
+                to,
+                fresh_name(dest_parent, to, dir)?,
+                dir,
+                |c| rename_noreplace(parent.as_fd(), &from_c, dest_parent.as_fd(), c),
+            )?;
             Ok(CopyOutcome::Copied)
         }
     }
 }
 
-fn fresh_name(dir: &DirFd, name: &std::ffi::OsStr) -> Result<std::ffi::OsString> {
+fn fresh_name(dir: &DirFd, name: &std::ffi::OsStr, is_dir: bool) -> Result<std::ffi::OsString> {
     for n in 2..1000 {
-        let candidate = numbered(name, n);
+        let candidate =
+            std::ffi::OsString::from(keep_both_name(&name.to_string_lossy(), is_dir, n));
         if !exists(dir, &candidate)? {
             return Ok(candidate);
         }
@@ -2891,14 +2902,19 @@ fn fresh_name(dir: &DirFd, name: &std::ffi::OsStr) -> Result<std::ffi::OsString>
     )))
 }
 
-fn numbered(name: &std::ffi::OsStr, n: u32) -> std::ffi::OsString {
-    let text = name.to_string_lossy();
-    if let Some((stem, ext)) = text.rsplit_once('.') {
-        if !stem.is_empty() {
-            return std::ffi::OsString::from(format!("{stem} ({n}).{ext}"));
+/// The name Keep both gives an item whose own name is taken: the one
+/// place it is made, for the dialog's preview and for the real rename.
+/// A file keeps its extension last ("photo (2).jpg"; a leading dot is no
+/// extension). A folder has none, so the number goes on the end ("v1.2 (2)").
+pub fn keep_both_name(name: &str, is_dir: bool, n: u32) -> String {
+    if !is_dir {
+        if let Some((stem, ext)) = name.rsplit_once('.') {
+            if !stem.is_empty() {
+                return format!("{stem} ({n}).{ext}");
+            }
         }
     }
-    std::ffi::OsString::from(format!("{text} ({n})"))
+    format!("{name} ({n})")
 }
 
 fn exists(dir: &DirFd, name: &std::ffi::OsStr) -> Result<bool> {
