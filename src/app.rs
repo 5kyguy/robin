@@ -2030,6 +2030,12 @@ impl Controller {
         {
             self.clip.cut_moved(job);
         }
+        // A copy pasted in place: select it, not the original.
+        if job.kind == JobKind::Copy && job.dest == self.dir {
+            if let Some(name) = outcome.duplicates.last() {
+                self.select_on_land = Some(name.clone());
+            }
+        }
         if outcome.refused.is_empty() {
             return None;
         }
@@ -4724,6 +4730,14 @@ pub fn still_waiting_text(name: &str, kind: crate::devices::Kind) -> String {
     }
 }
 
+/// A move within the drive writes nothing new, however the two paths
+/// reach it: it renames, so it needs no free space and meets no FAT32
+/// size limit.
+pub fn renames_in_place(job: &Job, mount: &Path) -> bool {
+    job.kind == ops::JobKind::Move
+        && (job.src.starts_with(mount) || ops::same_filesystem(&job.src, &job.dest))
+}
+
 /// What a copy onto a drive is checked against before it starts: the
 /// drive's name, mount and whether it is FAT32.
 fn copy_check(s: &State, job: &Job) -> Option<(String, PathBuf, bool)> {
@@ -4737,8 +4751,7 @@ fn copy_check(s: &State, job: &Job) -> Option<(String, PathBuf, bool)> {
         .filter(|r| r.removable && r.mounted && !r.path.as_os_str().is_empty())
         .filter(|r| job.dest.starts_with(&r.path))
         .max_by_key(|r| r.path.components().count())?;
-    // A move within the drive writes nothing new.
-    if job.kind == ops::JobKind::Move && job.src.starts_with(&row.path) {
+    if renames_in_place(job, &row.path) {
         return None;
     }
     Some((
@@ -10309,6 +10322,32 @@ mod tests {
         };
         assert_eq!(copy.kind, JobKind::Copy);
         assert_eq!(copy.names, vec![OsString::from("a.jpg")]);
+    }
+
+    #[test]
+    fn a_copy_pasted_in_place_selects_the_new_copy() {
+        let mut c = setup("dup-select");
+        for (name, copy) in [("raw-exports", "raw-exports (2)"), ("a.jpg", "a (2).jpg")] {
+            select(&mut c, name);
+            let dir = c.dir.clone();
+            let job = Job::new(JobKind::Copy, &dir, vec![name.into()], &dir);
+            let out = ops::run(&job, &c.env, &fsops::Cancel::new(), &mut |_| {});
+            assert_eq!(out.duplicates, [OsString::from(copy)]);
+            c.finish(&job, &out);
+            c.refresh().unwrap();
+            assert_eq!(c.names(), [copy], "the copy is selected, not {name}");
+        }
+        // A copy into another folder leaves the selection alone.
+        let other = c.dir.join("raw-exports");
+        select(&mut c, "b.jpg");
+        let dir = c.dir.clone();
+        let job = Job::new(JobKind::Copy, &dir, vec!["b.jpg".into()], &other);
+        let out = ops::run(&job, &c.env, &fsops::Cancel::new(), &mut |_| {});
+        assert!(out.duplicates.is_empty());
+        c.finish(&job, &out);
+        c.refresh().unwrap();
+        assert_eq!(c.names(), ["b.jpg"]);
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
     }
 
     #[test]

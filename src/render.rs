@@ -145,8 +145,12 @@ pub fn scripted(view: &str) -> bool {
             | "merge-fallback"
             | "merge-mixed"
             | "merge-self"
+            | "merge-self-file"
             | "merge-keep-both-dotted"
             | "merge-done"
+            | "merge-move-cancelled"
+            | "merge-move-cancelled-details"
+            | "merge-move-cancelled-none"
             | "merge-refused"
     )
 }
@@ -1669,10 +1673,15 @@ fn merge_scene(ui: &AppWindow, view: &str, root: &Path, home: &Path) -> Result<(
                 ));
             }
         }
-        // Pasting a folder back where it came from: no dialog, a copy
-        // beside it called "raw-exports (2)".
-        "merge-self" => {
-            select_row(ui, "raw-exports");
+        // Pasting back where it came from: no dialog, a copy beside it
+        // ("raw-exports (2)") that ends up selected, not the original.
+        "merge-self" | "merge-self-file" => {
+            let (name, copy) = if view == "merge-self" {
+                ("raw-exports", "raw-exports (2)")
+            } else {
+                ("dune-sunset-0412.jpg", "dune-sunset-0412 (2).jpg")
+            };
+            select_row(ui, name);
             ui.invoke_key("c".into(), true, false, false);
             app::script_conflicts(Box::new(|_, p| {
                 Err(Error::Message(format!("asked about {}", p.name)))
@@ -1680,16 +1689,17 @@ fn merge_scene(ui: &AppWindow, view: &str, root: &Path, home: &Path) -> Result<(
             ui.invoke_key("v".into(), true, false, false);
             app::land_reads();
             check("toast", ui.get_toast_text().to_string(), "Copied 1 item")?;
-            let copy = pictures.join("raw-exports (2)");
-            for n in [
-                "dune-sunset-0412.dng",
-                "2026/IMG_0412.jpg",
-                "2026/raw-exports/keep",
-            ] {
-                if !copy.join(n).is_file() || !pictures.join("raw-exports").join(n).is_file() {
-                    return Err(Error::Message(format!("{n} is not on both sides")));
-                }
+            if !pictures.join(copy).exists() || !pictures.join(name).exists() {
+                return Err(Error::Message("both should be there".into()));
             }
+            use slint::Model;
+            let rows = ui.get_files();
+            let picked: Vec<String> = (0..rows.row_count())
+                .filter_map(|i| rows.row_data(i))
+                .filter(|r| r.selected)
+                .map(|r| r.name.to_string())
+                .collect();
+            check("selected", picked.join(","), copy)?;
         }
         // A folder with a dot in its name: Keep both appends the number,
         // "v1.2 (2)", the way the copy will be named.
@@ -1762,6 +1772,72 @@ fn merge_scene(ui: &AppWindow, view: &str, root: &Path, home: &Path) -> Result<(
             }
             if asked.borrow().len() != 5 {
                 return Err(Error::Message(format!("asked {:?}", asked.borrow())));
+            }
+        }
+        // A same-disk move merge cancelled at a clash: what already moved
+        // stays moved, and the toast says how far it got.
+        "merge-move-cancelled" | "merge-move-cancelled-details" | "merge-move-cancelled-none" => {
+            let none = view == "merge-move-cancelled-none";
+            if !none {
+                // 45 photos in the incoming folder, so 48 items with the
+                // two dng and the 2026 folder; the one at IMG_0031 clashes.
+                for n in 12..=45 {
+                    let at = downloads.join(format!("raw-exports/IMG_{n:04}.CR3"));
+                    std::fs::write(&at, vec![b'x'; 1_200]).map_err(|e| Error::io(&at, e))?;
+                }
+                let at = pictures.join("raw-exports/IMG_0031.CR3");
+                std::fs::write(&at, vec![b'x'; 1_200]).map_err(|e| Error::io(&at, e))?;
+            }
+            app::go(downloads.clone());
+            app::land_reads();
+            select_row(ui, "raw-exports");
+            ui.invoke_key("x".into(), true, false, false);
+            app::go(pictures.clone());
+            app::land_reads();
+            // Cancel at IMG_0031, or, for the none frame, at the first
+            // clash of all (2026/IMG_0412.jpg), before anything moved.
+            app::script_conflicts(Box::new(move |_, p| {
+                let stop = if none {
+                    p.kind != ConflictKind::FolderFolder
+                } else {
+                    p.name == "IMG_0031.CR3"
+                };
+                if stop {
+                    return Err(Error::Cancelled);
+                }
+                Ok(ConflictChoice {
+                    action: Conflict::Replace,
+                    apply_all: false,
+                })
+            }));
+            ui.invoke_key("v".into(), true, false, false);
+            app::land_reads();
+            check(
+                "toast",
+                ui.get_toast_text().to_string(),
+                if none {
+                    "Cancelled merging raw-exports"
+                } else {
+                    "Merged raw-exports: 31 added, 1 replaced, then cancelled"
+                },
+            )?;
+            check("tone", ui.get_toast_tone().to_string(), "info")?;
+            check(
+                "glyph",
+                ui.get_toast_glyph().to_string(),
+                app::toast_glyph("info"),
+            )?;
+            let moved = pictures.join("raw-exports/IMG_0001.CR3").is_file();
+            let left = downloads.join("raw-exports/IMG_0001.CR3").exists();
+            if none == moved
+                || none != left
+                || !downloads.join("raw-exports/IMG_0031.CR3").is_file() && !none
+            {
+                return Err(Error::Message("the move didn't stop where it said".into()));
+            }
+            if view == "merge-move-cancelled-details" {
+                // Open the details, as a click on the link would.
+                ui.invoke_toast_link();
             }
         }
         // Paste raw-exports into its own subfolder, where a folder of the

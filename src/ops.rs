@@ -401,11 +401,13 @@ pub struct Outcome {
     pub recreated: Vec<String>,
     /// Folders refused because they would merge into themselves.
     pub self_merges: Vec<String>,
+    /// Copies made beside their originals (pasted in place), as named.
+    pub duplicates: Vec<OsString>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toast {
-    /// "" for neutral, "warning", or "danger".
+    /// "" for neutral, "info", "warning", or "danger".
     pub tone: &'static str,
     pub text: String,
     pub details: Vec<String>,
@@ -505,6 +507,40 @@ impl Outcome {
         }
         if self.cancelled {
             text = format!("{text}, then cancelled");
+        }
+        // A cancelled same-disk merge keeps what already moved, and says
+        // so in the done toast's own words, with what moved first in the
+        // details and then what didn't make it.
+        if self.cancelled && self.failed.is_empty() {
+            if let Some(t) = &self.report.cancelled_merge {
+                let levels = &self.report.cancelled_merges;
+                let mut details = Vec::new();
+                for level in levels {
+                    details.extend(level.moved_list.iter().map(|p| format!("{p} — moved")));
+                }
+                for level in levels {
+                    details.extend(level.partly.iter().map(|p| format!("{p} — partly moved")));
+                    details.extend(level.missing.iter().map(|p| format!("{p} — not moved")));
+                    details.extend(level.skipped.iter().cloned());
+                }
+                let covered: Vec<_> = levels.iter().flat_map(|m| &m.covers).collect();
+                let mut rest = self.report.clone();
+                rest.skipped.retain(|s| !covered.contains(&&s.path));
+                details.extend(rest.details());
+                details.extend(self.report.leftovers.iter().cloned());
+                let text = if t.added + t.replaced > 0 {
+                    format!("{}, then cancelled", merged_text(std::slice::from_ref(t)))
+                } else {
+                    format!("Cancelled merging {}", t.name)
+                };
+                return Toast {
+                    tone: "info",
+                    text,
+                    details,
+                    pinned: false,
+                    undo: false,
+                };
+            }
         }
         // An error that stopped a merge partway says how far the merge
         // it happened in got; the error is pinned above what didn't make
@@ -1043,8 +1079,11 @@ fn merge(into: &mut TransferReport, from: TransferReport) {
     into.skipped.extend(from.skipped);
     into.left_behind.extend(from.left_behind);
     into.merges.extend(from.merges);
+    into.cancelled_merges.extend(from.cancelled_merges);
+    into.cancelled_merge = from.cancelled_merge.or(into.cancelled_merge.take());
     into.leftovers.extend(from.leftovers);
     into.merged.extend(from.merged);
+    into.placed.extend(from.placed);
 }
 
 fn copy_one(
@@ -1080,6 +1119,9 @@ fn copy_one(
         },
         &mut report,
     );
+    if here && result.is_ok() {
+        out.duplicates.extend(report.placed.iter().cloned());
+    }
     merge(&mut out.report, report);
     result.map(|_| ())
 }

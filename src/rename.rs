@@ -175,6 +175,15 @@ pub trait Ops {
     fn unlink(&self, name: &CStr) -> Result<(), Errno>;
     /// (device, inode, is a folder), not following a final symlink.
     fn ident(&self, name: &CStr) -> Result<(u64, u64, bool), Errno>;
+    /// [`Ops::unlink`] and [`Ops::ident`] for the new name. Inside one
+    /// folder they are the same calls; a move between two folders looks
+    /// each name up in its own.
+    fn unlink_to(&self, name: &CStr) -> Result<(), Errno> {
+        self.unlink(name)
+    }
+    fn ident_to(&self, name: &CStr) -> Result<(u64, u64, bool), Errno> {
+        self.ident(name)
+    }
 }
 
 /// [`Ops`] on a real folder, through its file descriptor.
@@ -203,6 +212,68 @@ impl Ops for DirOps<'_> {
         let st = rustix::fs::statat(self.0.as_fd(), name, AtFlags::SYMLINK_NOFOLLOW)?;
         Ok((st.st_dev, st.st_ino, st.st_mode & 0o170_000 == 0o040_000))
     }
+}
+
+/// [`Ops`] for moving an item from one folder into another.
+struct MoveOps<'a> {
+    from: &'a DirFd,
+    to: &'a DirFd,
+}
+
+impl Ops for MoveOps<'_> {
+    fn rename_noreplace(&self, from: &CStr, to: &CStr) -> Result<(), Errno> {
+        rustix::fs::renameat_with(
+            self.from.as_fd(),
+            from,
+            self.to.as_fd(),
+            to,
+            RenameFlags::NOREPLACE,
+        )
+    }
+    fn rename_plain(&self, from: &CStr, to: &CStr) -> Result<(), Errno> {
+        rustix::fs::renameat(self.from.as_fd(), from, self.to.as_fd(), to)
+    }
+    fn link(&self, from: &CStr, to: &CStr) -> Result<(), Errno> {
+        rustix::fs::linkat(
+            self.from.as_fd(),
+            from,
+            self.to.as_fd(),
+            to,
+            AtFlags::empty(),
+        )
+    }
+    fn unlink(&self, name: &CStr) -> Result<(), Errno> {
+        rustix::fs::unlinkat(self.from.as_fd(), name, AtFlags::empty())
+    }
+    fn ident(&self, name: &CStr) -> Result<(u64, u64, bool), Errno> {
+        DirOps(self.from).ident(name)
+    }
+    fn unlink_to(&self, name: &CStr) -> Result<(), Errno> {
+        rustix::fs::unlinkat(self.to.as_fd(), name, AtFlags::empty())
+    }
+    fn ident_to(&self, name: &CStr) -> Result<(u64, u64, bool), Errno> {
+        DirOps(self.to).ident(name)
+    }
+}
+
+/// Move `from` in `from_dir` to `to` in `to_dir`, never replacing
+/// anything: the same ladder as [`rename`] (the flag, then a link, then a
+/// checked rename), without the case-only step. A taken name is
+/// [`Failure::Taken`], and a move across filesystems is `Io(EXDEV)`;
+/// either way the original is untouched. `before` runs right before each
+/// call that could create the new name.
+pub fn move_noreplace(
+    from_dir: &DirFd,
+    from: &OsStr,
+    to_dir: &DirFd,
+    to: &OsStr,
+    before: &mut dyn FnMut(),
+) -> Result<How, Failure> {
+    let ops = MoveOps {
+        from: from_dir,
+        to: to_dir,
+    };
+    place(&ops, &c_name(from)?, &c_name(to)?, before)
 }
 
 /// Rename `from` to `to` inside `dir`, never replacing anything.
@@ -277,12 +348,12 @@ fn failure(e: Errno) -> Failure {
 
 fn taken(ops: &dyn Ops, to: &CStr) -> Failure {
     Failure::Taken {
-        dir: ops.ident(to).is_ok_and(|i| i.2),
+        dir: ops.ident_to(to).is_ok_and(|i| i.2),
     }
 }
 
 fn same_object(ops: &dyn Ops, a: &CStr, b: &CStr) -> bool {
-    match (ops.ident(a), ops.ident(b)) {
+    match (ops.ident(a), ops.ident_to(b)) {
         (Ok(x), Ok(y)) => x.0 == y.0 && x.1 == y.1,
         _ => false,
     }
@@ -307,7 +378,7 @@ fn place(ops: &dyn Ops, from: &CStr, to: &CStr, before: &mut dyn FnMut()) -> Res
                     Ok(()) => Ok(How::Linked),
                     Err(e) => {
                         // Two names for one file: drop the new one.
-                        let _ = ops.unlink(to);
+                        let _ = ops.unlink_to(to);
                         Err(failure(e))
                     }
                 };
@@ -318,7 +389,7 @@ fn place(ops: &dyn Ops, from: &CStr, to: &CStr, before: &mut dyn FnMut()) -> Res
         }
     }
     before();
-    match ops.ident(to) {
+    match ops.ident_to(to) {
         Ok(_) => return Err(taken(ops, to)),
         Err(e) if e == Errno::NOENT => {}
         Err(e) => return Err(failure(e)),
