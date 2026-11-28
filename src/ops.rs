@@ -399,6 +399,8 @@ pub struct Outcome {
     pub trashed: Vec<Trashed>,
     /// Folders a restore had to recreate, as shown to the user (`~/…`).
     pub recreated: Vec<String>,
+    /// Folders refused because they would merge into themselves.
+    pub self_merges: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -415,6 +417,34 @@ pub struct Toast {
 
 impl Outcome {
     pub fn toast(&self, kind: JobKind) -> Toast {
+        // Folders refused for merging into themselves. On their own that
+        // is the whole toast; next to other results they are failures.
+        if !self.self_merges.is_empty() {
+            let sole = self.done == 0
+                && self.failed.is_empty()
+                && self.refused.is_empty()
+                && !self.cancelled;
+            if sole {
+                let text = match self.self_merges.as_slice() {
+                    [one] => format!("Can't merge {one} into itself"),
+                    many => format!("Can't merge {} folders into themselves", many.len()),
+                };
+                return Toast {
+                    tone: "warning",
+                    text,
+                    details: Vec::new(),
+                    pinned: false,
+                    undo: false,
+                };
+            }
+            let mut with = self.clone();
+            with.failed.extend(
+                with.self_merges
+                    .drain(..)
+                    .map(|n| format!("{n}: Can't merge {n} into itself")),
+            );
+            return with.toast(kind);
+        }
         let n = count(self.done);
         let mut text = match kind {
             JobKind::Copy => format!("Copied {n}"),
@@ -446,6 +476,13 @@ impl Outcome {
                 undo: false,
             };
         }
+        // Every item a merge into a same-named folder: say what it did.
+        let all_merged = !self.report.merged.is_empty()
+            && self.report.merged.len() == self.done
+            && matches!(kind, JobKind::Copy | JobKind::Move);
+        if all_merged {
+            text = merged_text(&self.report.merged);
+        }
         if !self.report.left_behind.is_empty() {
             text = format!(
                 "{text}, but couldn't remove {} original{}",
@@ -457,7 +494,7 @@ impl Outcome {
                 }
             );
         }
-        if !self.report.skipped.is_empty() {
+        if !all_merged && !self.report.skipped.is_empty() {
             text = format!("{text}, skipped {}", self.report.skipped.len());
         }
         if !self.refused.is_empty() {
@@ -528,6 +565,35 @@ impl Outcome {
             pinned: false,
             undo: kind == JobKind::Trash && !self.trashed.is_empty(),
         }
+    }
+}
+
+/// "Merged raw-exports: 12 added, 3 replaced, 1 skipped", leaving out
+/// any count that is zero. Several folders add up under "Merged 2 folders".
+pub fn merged_text(merged: &[fsops::MergedFolder]) -> String {
+    let (mut added, mut replaced, mut skipped) = (0, 0, 0);
+    for m in merged {
+        added += m.added;
+        replaced += m.replaced;
+        skipped += m.skipped;
+    }
+    let what = match merged {
+        [one] => one.name.clone(),
+        many => format!("{} folders", many.len()),
+    };
+    let parts: Vec<String> = [
+        (added, "added"),
+        (replaced, "replaced"),
+        (skipped, "skipped"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, w)| format!("{n} {w}"))
+    .collect();
+    if parts.is_empty() {
+        format!("Merged {what}: nothing new")
+    } else {
+        format!("Merged {what}: {}", parts.join(", "))
     }
 }
 
@@ -753,6 +819,13 @@ pub fn run_asking(
         },
         _ => None,
     };
+    // How many clashes of each kind the job will ask about, for "Apply to
+    // all N …"; counted before the first dialog, and left out if it takes
+    // longer than the budget.
+    if let Some(dest) = &dest {
+        let until = std::time::Instant::now() + fsops::scan_budget();
+        policy.expect(fsops::count_clashes(&src, &job.names, dest, until));
+    }
     // Deleting inside a trash's files/ also drops each item's trashinfo.
     let info_dir = match job.kind {
         JobKind::Delete => trash_of(&job.src, env),
@@ -805,6 +878,7 @@ pub fn run_asking(
                 break;
             }
             Err(Error::NotRemovable(kept)) => out.refused.push((name.clone(), kept)),
+            Err(Error::SelfMerge(n)) => out.self_merges.push(n),
             Err(e) => out.failed.push(format!("{}: {e}", name.to_string_lossy())),
         }
     }
@@ -943,7 +1017,13 @@ fn keep_both(_: &fsops::ConflictPrompt) -> Result<ConflictChoice> {
 /// symlinked or `..`-laden path into the folder is still caught.
 fn into_itself(job: &Job, name: &OsStr) -> Result<()> {
     if inside(&job.src.join(name), &job.dest) {
-        return Err(Error::Message("can't put a folder inside itself".into()));
+        // A same-named folder over there means this was a merge.
+        let merge = std::fs::symlink_metadata(job.dest.join(name)).is_ok_and(|m| m.is_dir());
+        return Err(if merge {
+            Error::SelfMerge(name.to_string_lossy().into_owned())
+        } else {
+            Error::Message("can't put a folder inside itself".into())
+        });
     }
     Ok(())
 }
@@ -952,6 +1032,9 @@ fn merge(into: &mut TransferReport, from: TransferReport) {
     into.moved += from.moved;
     into.skipped.extend(from.skipped);
     into.left_behind.extend(from.left_behind);
+    into.merges.extend(from.merges);
+    into.leftovers.extend(from.leftovers);
+    into.merged.extend(from.merged);
 }
 
 fn copy_one(
@@ -963,7 +1046,8 @@ fn copy_one(
     out: &mut Outcome,
 ) -> Result<()> {
     into_itself(job, name)?;
-    let (_, report) = fsops::copy_instead(
+    let mut report = TransferReport::default();
+    let result = fsops::copy_instead_into(
         src,
         name,
         dest,
@@ -974,9 +1058,10 @@ fn copy_one(
             ask: &mut *opts.ask,
             plain: opts.plain,
         },
-    )?;
+        &mut report,
+    );
     merge(&mut out.report, report);
-    Ok(())
+    result.map(|_| ())
 }
 
 fn move_one(

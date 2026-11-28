@@ -17,6 +17,10 @@ pub enum Error {
     InvalidName,
     #[error("{0}")]
     Message(String),
+    /// A folder was asked to merge into itself or one of its own
+    /// subfolders. Nothing was touched.
+    #[error("Can't merge {0} into itself")]
+    SelfMerge(String),
     /// A cross-device move was refused before copying anything because
     /// these source entries could not be removed afterwards.
     #[error("can't move: {} item(s) can't be removed from the source, nothing was copied", .0.len())]

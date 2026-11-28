@@ -1,0 +1,899 @@
+//! Folder merge on paste and drop, through whole jobs: what lands, what
+//! stays, what the dialog is told and what the done toast says.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::app::{apply_label, conflict_title, counts_line};
+use crate::error::{Error, Result};
+use crate::fsops::{self, Cancel, Conflict, ConflictChoice, ConflictKind, ConflictPrompt};
+use crate::ops::{self, Env, Job, JobKind, Outcome};
+
+fn scratch(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "robin-merge-{label}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Write files, making their folders; a trailing `/` makes an empty one.
+fn put(root: &Path, files: &[(&str, &str)]) {
+    for (path, body) in files {
+        let at = root.join(path);
+        if path.ends_with('/') {
+            fs::create_dir_all(&at).unwrap();
+            continue;
+        }
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, body).unwrap();
+    }
+}
+
+/// Every file as path → contents, and every folder as `path/`.
+fn tree(dir: &Path) -> BTreeMap<String, String> {
+    fn walk(base: &Path, at: &Path, out: &mut BTreeMap<String, String>) {
+        let Ok(entries) = fs::read_dir(at) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            let rel = path.strip_prefix(base).unwrap().display().to_string();
+            if e.file_type().unwrap().is_dir() {
+                out.insert(format!("{rel}/"), String::new());
+                walk(base, &path, out);
+            } else {
+                out.insert(rel, fs::read_to_string(&path).unwrap_or_default());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+fn want(list: &[(&str, &str)]) -> BTreeMap<String, String> {
+    list.iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn no_partials(t: &BTreeMap<String, String>) {
+    assert!(
+        !t.keys().any(|k| k.contains(".robin-partial")),
+        "a partial file was left: {t:?}"
+    );
+}
+
+fn pick(action: Conflict, apply_all: bool) -> Result<ConflictChoice> {
+    Ok(ConflictChoice { action, apply_all })
+}
+
+struct Ran {
+    out: Outcome,
+    asked: Vec<ConflictPrompt>,
+}
+
+/// Run a job of `names` from `root/src` into `root/dest`, answering each
+/// clash with `answer`.
+fn run(
+    kind: JobKind,
+    root: &Path,
+    names: &[&str],
+    mut answer: impl FnMut(&ConflictPrompt) -> Result<ConflictChoice>,
+) -> Ran {
+    let job = Job::new(
+        kind,
+        &root.join("src"),
+        names.iter().map(OsString::from).collect(),
+        &root.join("dest"),
+    );
+    run_job(&job, root, &mut answer)
+}
+
+fn run_job(
+    job: &Job,
+    root: &Path,
+    answer: &mut dyn FnMut(&ConflictPrompt) -> Result<ConflictChoice>,
+) -> Ran {
+    let mut asked = Vec::new();
+    let out = ops::run_asking(
+        job,
+        &Env::for_home(root),
+        &Cancel::new(),
+        &mut |_| {},
+        &mut |p| {
+            asked.push(p.clone());
+            answer(p)
+        },
+    );
+    Ran { out, asked }
+}
+
+/// Merge the folders; answer a file clash with `file`.
+fn merge_then(file: Conflict) -> impl FnMut(&ConflictPrompt) -> Result<ConflictChoice> {
+    move |p| match p.kind {
+        ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+        _ => pick(file, false),
+    }
+}
+
+const BOTH: [JobKind; 2] = [JobKind::Copy, JobKind::Move];
+
+#[test]
+fn a_merge_with_no_clashes_adds_everything_and_deletes_nothing() {
+    for kind in BOTH {
+        let root = scratch("plain");
+        put(
+            &root.join("src"),
+            &[("photos/a.jpg", "A"), ("photos/new/n.jpg", "N")],
+        );
+        put(
+            &root.join("dest"),
+            &[("photos/z.jpg", "Z"), ("photos/old/o.jpg", "O")],
+        );
+        let r = run(kind, &root, &["photos"], merge_then(Conflict::Skip));
+        assert_eq!(r.asked.len(), 1, "only the folders are asked about");
+        let p = &r.asked[0];
+        assert_eq!(p.kind, ConflictKind::FolderFolder);
+        assert_eq!(p.rel, None, "the top clash has no path");
+        assert_eq!(
+            p.merge,
+            Some(fsops::MergeCount {
+                adds: 2,
+                clashes: 0
+            })
+        );
+        assert_eq!(
+            counts_line(p),
+            "Merge adds 2 items and nothing clashes",
+            "{kind:?}"
+        );
+        assert_eq!(
+            tree(&root.join("dest")),
+            want(&[
+                ("photos/", ""),
+                ("photos/a.jpg", "A"),
+                ("photos/z.jpg", "Z"),
+                ("photos/new/", ""),
+                ("photos/new/n.jpg", "N"),
+                ("photos/old/", ""),
+                ("photos/old/o.jpg", "O"),
+            ])
+        );
+        let src = tree(&root.join("src"));
+        if kind == JobKind::Copy {
+            assert_eq!(src.len(), 4, "a copy leaves the source whole: {src:?}");
+        } else {
+            assert!(src.is_empty(), "a move empties the source: {src:?}");
+        }
+        assert_eq!(r.out.toast(kind).text, "Merged photos: 2 added");
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[test]
+fn a_file_clash_inside_a_merge_takes_replace_keep_both_and_skip() {
+    // (answer, what dest/photos holds, the toast)
+    type Case = (
+        Conflict,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+    );
+    let cases: [Case; 3] = [
+        (
+            Conflict::Replace,
+            &[("clash.jpg", "new"), ("a.jpg", "A"), ("z.jpg", "Z")],
+            "Merged photos: 1 added, 1 replaced",
+        ),
+        (
+            Conflict::Rename,
+            &[
+                ("clash.jpg", "old"),
+                ("clash (2).jpg", "new"),
+                ("a.jpg", "A"),
+                ("z.jpg", "Z"),
+            ],
+            "Merged photos: 2 added",
+        ),
+        (
+            Conflict::Skip,
+            &[("clash.jpg", "old"), ("a.jpg", "A"), ("z.jpg", "Z")],
+            "Merged photos: 1 added, 1 skipped",
+        ),
+    ];
+    for kind in BOTH {
+        for (choice, files, toast) in cases {
+            let root = scratch("choices");
+            put(
+                &root.join("src"),
+                &[("photos/clash.jpg", "new"), ("photos/a.jpg", "A")],
+            );
+            put(
+                &root.join("dest"),
+                &[("photos/clash.jpg", "old"), ("photos/z.jpg", "Z")],
+            );
+            let r = run(kind, &root, &["photos"], merge_then(choice));
+            let at = |f: &str| format!("photos/{f}");
+            let mut expect: Vec<(String, &str)> = files.iter().map(|(f, b)| (at(f), *b)).collect();
+            expect.push(("photos/".into(), ""));
+            let expect: BTreeMap<String, String> = expect
+                .into_iter()
+                .map(|(k, v)| (k, v.to_string()))
+                .collect();
+            let got = tree(&root.join("dest"));
+            assert_eq!(got, expect, "{kind:?} {choice:?}");
+            no_partials(&got);
+            assert_eq!(r.out.toast(kind).text, toast, "{kind:?} {choice:?}");
+            let file_prompt = r
+                .asked
+                .iter()
+                .find(|p| p.kind == ConflictKind::FileFile)
+                .expect("the clash is asked about");
+            assert_eq!(file_prompt.rel.as_deref(), Some("photos/clash.jpg"));
+            let src = tree(&root.join("src"));
+            match (kind, choice) {
+                (JobKind::Copy, _) => assert_eq!(src.len(), 3, "{src:?}"),
+                (_, Conflict::Skip) => assert_eq!(
+                    src,
+                    want(&[("photos/", ""), ("photos/clash.jpg", "new")]),
+                    "a skipped file stays in the source"
+                ),
+                _ => assert!(src.is_empty(), "{src:?}"),
+            }
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+}
+
+#[test]
+fn apply_to_all_covers_only_the_kind_being_asked() {
+    let root = scratch("scope");
+    put(
+        &root.join("src"),
+        &[
+            ("top/f1", "new"),
+            ("top/f2", "new"),
+            ("top/sub1/x", "new"),
+            ("top/sub2/y", "new"),
+        ],
+    );
+    put(
+        &root.join("dest"),
+        &[
+            ("top/f1", "old"),
+            ("top/f2", "old"),
+            ("top/sub1/x", "old"),
+            ("top/sub2/y", "old"),
+        ],
+    );
+    let r = run(JobKind::Copy, &root, &["top"], |p| match p.kind {
+        ConflictKind::FolderFolder => pick(Conflict::Replace, true),
+        _ => pick(Conflict::Skip, true),
+    });
+    let kinds: Vec<_> = r.asked.iter().map(|p| p.kind).collect();
+    assert_eq!(
+        kinds,
+        [ConflictKind::FolderFolder, ConflictKind::FileFile],
+        "merging every folder doesn't answer for files, and skipping every file doesn't answer for folders"
+    );
+    assert_eq!(r.asked[0].of_kind, Some(3), "top, sub1 and sub2");
+    assert_eq!(r.asked[1].of_kind, Some(4));
+    assert_eq!(
+        apply_label(r.asked[0].kind, r.asked[0].of_kind),
+        "Apply to all 3 folder conflicts"
+    );
+    assert_eq!(
+        apply_label(r.asked[1].kind, r.asked[1].of_kind),
+        "Apply to all 4 file conflicts"
+    );
+    let dest = tree(&root.join("dest"));
+    assert!(dest
+        .iter()
+        .filter(|(k, _)| !k.ends_with('/'))
+        .all(|(_, v)| v == "old"));
+    assert_eq!(r.out.toast(JobKind::Copy).text, "Merged top: 4 skipped");
+
+    // Without apply-to-all each file clash is asked, counting down.
+    let root2 = scratch("scope-each");
+    put(
+        &root2.join("src"),
+        &[("top/f1", "n"), ("top/f2", "n"), ("top/s/x", "n")],
+    );
+    put(
+        &root2.join("dest"),
+        &[("top/f1", "o"), ("top/f2", "o"), ("top/s/x", "o")],
+    );
+    let r = run(JobKind::Copy, &root2, &["top"], merge_then(Conflict::Skip));
+    let mut left: Vec<_> = r
+        .asked
+        .iter()
+        .filter(|p| p.kind == ConflictKind::FileFile)
+        .map(|p| p.of_kind.unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, [1, 2, 3]);
+    fs::remove_dir_all(&root).unwrap();
+    fs::remove_dir_all(&root2).unwrap();
+}
+
+#[test]
+fn nested_folders_merge_at_every_level_and_say_where_each_clash_is() {
+    for kind in BOTH {
+        let root = scratch("nested");
+        put(
+            &root.join("src"),
+            &[("a/b/c/f", "new"), ("a/b/c/g", "G"), ("a/b/h", "H")],
+        );
+        put(
+            &root.join("dest"),
+            &[("a/b/c/f", "old"), ("a/b/c/keep", "K"), ("a/keepme", "M")],
+        );
+        let r = run(kind, &root, &["a"], |_| pick(Conflict::Replace, false));
+        let seen: Vec<_> = r
+            .asked
+            .iter()
+            .map(|p| (p.name.as_str(), p.rel.as_deref()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("a", None),
+                ("b", Some("a/b")),
+                ("c", Some("a/b/c")),
+                ("f", Some("a/b/c/f")),
+            ]
+        );
+        assert_eq!(
+            r.asked[0].merge,
+            Some(fsops::MergeCount {
+                adds: 2,
+                clashes: 3
+            })
+        );
+        assert_eq!(
+            counts_line(&r.asked[0]),
+            "Merge adds 2 items and asks about 3 that clash"
+        );
+        assert_eq!(
+            tree(&root.join("dest")),
+            want(&[
+                ("a/", ""),
+                ("a/keepme", "M"),
+                ("a/b/", ""),
+                ("a/b/h", "H"),
+                ("a/b/c/", ""),
+                ("a/b/c/f", "new"),
+                ("a/b/c/g", "G"),
+                ("a/b/c/keep", "K"),
+            ]),
+            "{kind:?}: nothing the source lacks is deleted"
+        );
+        assert_eq!(
+            r.out.toast(kind).text,
+            "Merged a: 2 added, 1 replaced",
+            "{kind:?}"
+        );
+        if kind == JobKind::Move {
+            assert!(tree(&root.join("src")).is_empty());
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[test]
+fn a_move_merge_leaves_what_it_skipped_and_removes_the_rest() {
+    // Same filesystem, and the phone path (a copy, then a delete).
+    for onto_phone in [false, true] {
+        let root = scratch("move-skip");
+        put(
+            &root.join("src"),
+            &[
+                ("photos/clash", "new"),
+                ("photos/a", "A"),
+                ("photos/sub/x", "new"),
+                ("photos/sub/y", "Y"),
+                ("photos/gone/z", "Z"),
+            ],
+        );
+        put(
+            &root.join("dest"),
+            &[("photos/clash", "old"), ("photos/sub/x", "old")],
+        );
+        let mut job = Job::new(
+            JobKind::Move,
+            &root.join("src"),
+            vec!["photos".into()],
+            &root.join("dest"),
+        );
+        job.dest_media = onto_phone;
+        let mut answer = merge_then(Conflict::Skip);
+        let r = run_job(&job, &root, &mut answer);
+        assert_eq!(
+            tree(&root.join("src")),
+            want(&[
+                ("photos/", ""),
+                ("photos/clash", "new"),
+                ("photos/sub/", ""),
+                ("photos/sub/x", "new"),
+            ]),
+            "phone={onto_phone}: only the skipped files and the folders holding them stay"
+        );
+        let dest = tree(&root.join("dest"));
+        no_partials(&dest);
+        assert_eq!(dest["photos/clash"], "old");
+        assert_eq!(dest["photos/sub/x"], "old");
+        assert_eq!(dest["photos/a"], "A");
+        assert_eq!(dest["photos/sub/y"], "Y");
+        assert_eq!(dest["photos/gone/z"], "Z");
+        assert_eq!(
+            r.out.toast(JobKind::Move).text,
+            "Merged photos: 3 added, 2 skipped"
+        );
+        // Asking again, now merging them over: the source goes once empty.
+        let again = run_job(&job, &root, &mut |_| pick(Conflict::Replace, false));
+        assert!(tree(&root.join("src")).is_empty(), "{onto_phone}");
+        assert_eq!(tree(&root.join("dest"))["photos/clash"], "new");
+        assert_eq!(
+            again.out.toast(JobKind::Move).text,
+            "Merged photos: 2 replaced"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[test]
+fn cancelling_at_a_clash_mid_merge_leaves_both_sides_as_they_were() {
+    for kind in BOTH {
+        let root = scratch("cancel-ask");
+        put(
+            &root.join("src"),
+            &[
+                ("photos/a", "A"),
+                ("photos/b", "B"),
+                ("photos/z", "Z"),
+                ("photos/new/n", "N"),
+                ("photos/sub/x", "new"),
+            ],
+        );
+        put(
+            &root.join("dest"),
+            &[("photos/sub/x", "old"), ("photos/keep", "K")],
+        );
+        let before = (tree(&root.join("src")), tree(&root.join("dest")));
+        let r = run(kind, &root, &["photos"], |p| match p.kind {
+            ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+            _ => Err(Error::Cancelled),
+        });
+        assert!(r.out.cancelled, "{kind:?}");
+        let after = (tree(&root.join("src")), tree(&root.join("dest")));
+        assert_eq!(after, before, "{kind:?}: nothing was added or removed");
+        no_partials(&after.1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[test]
+fn cancelling_the_copy_itself_mid_merge_takes_back_only_what_it_added() {
+    let root = scratch("cancel-bytes");
+    let big = "x".repeat(20_000);
+    put(
+        &root.join("src"),
+        &[
+            ("photos/p1", &big),
+            ("photos/p2", &big),
+            ("photos/sub/q", "q"),
+        ],
+    );
+    put(
+        &root.join("dest"),
+        &[("photos/keep", "K"), ("photos/sub/old", "O")],
+    );
+    let before = (tree(&root.join("src")), tree(&root.join("dest")));
+    let src = crate::safety::DirFd::open(&root.join("src")).unwrap();
+    let dest = crate::safety::DirFd::open(&root.join("dest")).unwrap();
+    let cancel = Cancel::new();
+    // The first big file lands whole, the second is cut off.
+    cancel.stop_after_bytes(30_000);
+    let mut policy = fsops::ConflictPolicy::new();
+    let mut ask = |p: &ConflictPrompt| match p.kind {
+        ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+        _ => pick(Conflict::Skip, false),
+    };
+    let mut opts = fsops::MoveOpts {
+        force_copy: true,
+        fail_before_unlink: false,
+        copy: fsops::CopyOpts {
+            cancel: &cancel,
+            policy: &mut policy,
+            ask: &mut ask,
+            plain: false,
+        },
+        report: fsops::TransferReport::default(),
+        check_removable: true,
+        keep_source: false,
+    };
+    // A move: the source stays until the whole copy is in.
+    let photos = std::ffi::OsStr::new("photos");
+    let out = fsops::move_child(&src, photos, &dest, photos, &mut opts);
+    assert!(matches!(out, Err(Error::Cancelled)), "{out:?}");
+    let after = (tree(&root.join("src")), tree(&root.join("dest")));
+    assert_eq!(
+        after, before,
+        "what landed was taken back, the source is whole"
+    );
+    no_partials(&after.1);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_folder_and_a_file_with_one_name_never_replace_each_other() {
+    for kind in BOTH {
+        // A folder arriving where a file is.
+        let root = scratch("folder-over-file");
+        put(&root.join("src"), &[("x/inner", "I")]);
+        put(&root.join("dest"), &[("x", "F")]);
+        let r = run(kind, &root, &["x"], |_| pick(Conflict::Rename, false));
+        let p = &r.asked[0];
+        assert_eq!(p.kind, ConflictKind::FileFolder);
+        assert!(!p.can_replace());
+        assert_eq!(conflict_title("dest", p), "dest already has “x”");
+        assert_eq!(
+            counts_line(p),
+            "A file and a folder can't replace each other"
+        );
+        assert_eq!(
+            tree(&root.join("dest")),
+            want(&[("x", "F"), ("x (2)/", ""), ("x (2)/inner", "I")]),
+            "{kind:?}: Keep both makes x (2)"
+        );
+        fs::remove_dir_all(&root).unwrap();
+
+        // Forced to Replace (a remembered answer): refused, nothing lost.
+        let root = scratch("folder-over-file-replace");
+        put(&root.join("src"), &[("x/inner", "I")]);
+        put(&root.join("dest"), &[("x", "F")]);
+        let r = run(kind, &root, &["x"], |_| pick(Conflict::Replace, false));
+        assert_eq!(r.out.failed.len(), 1, "{:?}", r.out);
+        assert!(
+            r.out.failed[0].contains("can't replace each other"),
+            "{:?}",
+            r.out
+        );
+        assert_eq!(tree(&root.join("dest")), want(&[("x", "F")]));
+        assert_eq!(
+            tree(&root.join("src")),
+            want(&[("x/", ""), ("x/inner", "I")])
+        );
+        fs::remove_dir_all(&root).unwrap();
+
+        // A file arriving where a folder is.
+        let root = scratch("file-over-folder");
+        put(&root.join("src"), &[("x", "F")]);
+        put(&root.join("dest"), &[("x/inner", "I")]);
+        let r = run(kind, &root, &["x"], |_| pick(Conflict::Skip, false));
+        let p = &r.asked[0];
+        assert_eq!(p.kind, ConflictKind::FolderFile);
+        assert_eq!(conflict_title("dest", p), "dest already has a folder “x”");
+        assert_eq!(
+            tree(&root.join("dest")),
+            want(&[("x/", ""), ("x/inner", "I")])
+        );
+        assert_eq!(
+            tree(&root.join("src")),
+            want(&[("x", "F")]),
+            "skipped stays"
+        );
+        let r = run(kind, &root, &["x"], |_| pick(Conflict::Replace, false));
+        assert_eq!(r.out.failed.len(), 1);
+        assert_eq!(
+            tree(&root.join("dest")),
+            want(&[("x/", ""), ("x/inner", "I")])
+        );
+        let r = run(kind, &root, &["x"], |_| pick(Conflict::Rename, false));
+        assert_eq!(r.out.failed.len(), 0, "{:?}", r.out);
+        assert_eq!(tree(&root.join("dest"))["x (2)"], "F");
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[test]
+fn the_counts_line_reads_each_case_and_falls_back_when_counting_runs_long() {
+    let mut p = ConflictPrompt {
+        name: "raw-exports".into(),
+        kind: ConflictKind::FolderFolder,
+        ..Default::default()
+    };
+    let line = |adds, clashes| {
+        let mut p = p.clone();
+        p.merge = Some(fsops::MergeCount { adds, clashes });
+        counts_line(&p)
+    };
+    assert_eq!(
+        line(12, 4),
+        "Merge adds 12 items and asks about 4 that clash"
+    );
+    assert_eq!(
+        line(12, 1),
+        "Merge adds 12 items and asks about 1 that clashes"
+    );
+    assert_eq!(line(1, 4), "Merge adds 1 item and asks about 4 that clash");
+    assert_eq!(line(12, 0), "Merge adds 12 items and nothing clashes");
+    assert_eq!(
+        line(0, 4),
+        "Merge adds nothing new and asks about 4 that clash"
+    );
+    assert_eq!(
+        line(0, 0),
+        "Merge adds nothing: everything is already there"
+    );
+    p.merge = None;
+    assert_eq!(
+        counts_line(&p),
+        "Merge adds the items that aren't already there"
+    );
+    // A file clash has no counts line.
+    p.kind = ConflictKind::FileFile;
+    assert_eq!(counts_line(&p), "");
+
+    // Counting over its 200ms gives up: the real prompt carries no
+    // counts, the job still merges, and the dialog says the fallback.
+    assert_eq!(fsops::SCAN_LIMIT, Duration::from_millis(200));
+    assert_eq!(fsops::scan_budget(), fsops::SCAN_LIMIT);
+    let root = scratch("slow-count");
+    put(&root.join("src"), &[("photos/a", "A"), ("photos/s/x", "n")]);
+    put(&root.join("dest"), &[("photos/s/x", "o")]);
+    fsops::set_scan_budget(Duration::ZERO);
+    let r = run(
+        JobKind::Copy,
+        &root,
+        &["photos"],
+        merge_then(Conflict::Replace),
+    );
+    fsops::set_scan_budget(fsops::SCAN_LIMIT);
+    let top = &r.asked[0];
+    assert_eq!((top.merge, top.of_kind), (None, None));
+    assert_eq!(
+        counts_line(top),
+        "Merge adds the items that aren't already there"
+    );
+    assert_eq!(
+        apply_label(top.kind, top.of_kind),
+        "Apply to all folder conflicts"
+    );
+    assert_eq!(tree(&root.join("dest"))["photos/s/x"], "n");
+    assert_eq!(tree(&root.join("dest"))["photos/a"], "A");
+
+    // And a count that does finish matches what then happens.
+    let root2 = scratch("fast-count");
+    put(
+        &root2.join("src"),
+        &[("photos/a", "A"), ("photos/s/x", "n"), ("photos/s/w", "w")],
+    );
+    put(&root2.join("dest"), &[("photos/s/x", "o")]);
+    let r = run(
+        JobKind::Copy,
+        &root2,
+        &["photos"],
+        merge_then(Conflict::Replace),
+    );
+    assert_eq!(
+        r.asked[0].merge,
+        Some(fsops::MergeCount {
+            adds: 2,
+            clashes: 2
+        })
+    );
+    assert_eq!(
+        r.out.toast(JobKind::Copy).text,
+        "Merged photos: 2 added, 1 replaced"
+    );
+    fs::remove_dir_all(&root).unwrap();
+    fs::remove_dir_all(&root2).unwrap();
+}
+
+#[test]
+fn a_folder_can_not_merge_into_itself_or_one_of_its_subfolders() {
+    for kind in BOTH {
+        // Into a subfolder that already holds a folder of that name.
+        let root = scratch("self-sub");
+        put(
+            &root,
+            &[
+                ("raw-exports/2026/raw-exports/x", "X"),
+                ("raw-exports/y", "Y"),
+            ],
+        );
+        let before = tree(&root);
+        let job = Job::new(
+            kind,
+            &root,
+            vec!["raw-exports".into()],
+            &root.join("raw-exports/2026"),
+        );
+        let r = run_job(&job, &root, &mut |_| {
+            panic!("nothing to ask: it is refused")
+        });
+        assert_eq!(r.out.self_merges, ["raw-exports"]);
+        let t = r.out.toast(kind);
+        assert_eq!(t.text, "Can't merge raw-exports into itself");
+        assert_eq!(t.tone, "warning");
+        assert!(t.details.is_empty());
+        assert_eq!(tree(&root), before, "{kind:?}: nothing touched");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    // A copy pasted where it came from clashes with itself: the dialog
+    // keeps Keep both and dims Merge.
+    let root = scratch("self-here");
+    put(&root, &[("photos/a", "A")]);
+    let job = Job::new(JobKind::Copy, &root, vec!["photos".into()], &root);
+    let r = run_job(&job, &root, &mut |_| pick(Conflict::Rename, false));
+    let p = &r.asked[0];
+    assert!(p.same_item && !p.can_replace());
+    assert_eq!(counts_line(p), "Can't merge photos into itself");
+    assert_eq!(tree(&root)["photos (2)/a"], "A", "Keep both duplicates it");
+    // A Merge that gets through anyway (a remembered answer) is refused.
+    let r = run_job(&job, &root, &mut |_| pick(Conflict::Replace, false));
+    assert_eq!(r.out.self_merges, ["photos"]);
+    assert_eq!(
+        r.out.toast(JobKind::Copy).text,
+        "Can't merge photos into itself"
+    );
+    assert_eq!(
+        tree(&root).len(),
+        4,
+        "photos, photos/a, photos (2), photos (2)/a"
+    );
+
+    // Beside another item that copied, it is one failure among the results.
+    let root = scratch("self-beside");
+    put(
+        &root,
+        &[("raw-exports/2026/raw-exports/x", "X"), ("note.txt", "n")],
+    );
+    let job = Job::new(
+        JobKind::Copy,
+        &root,
+        vec!["raw-exports".into(), "note.txt".into()],
+        &root.join("raw-exports/2026"),
+    );
+    let r = run_job(&job, &root, &mut |_| pick(Conflict::Rename, false));
+    assert_eq!((r.out.done, r.out.self_merges.len()), (1, 1), "{:?}", r.out);
+    let t = r.out.toast(JobKind::Copy);
+    assert_eq!(t.text, "Copied 1 item, 1 failed");
+    assert_eq!(
+        t.details,
+        ["raw-exports: Can't merge raw-exports into itself"]
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn the_done_toast_leaves_out_counts_that_are_zero() {
+    let m = |name: &str, added, replaced, skipped| fsops::MergedFolder {
+        name: name.into(),
+        added,
+        replaced,
+        skipped,
+    };
+    let text = |v: &[fsops::MergedFolder]| ops::merged_text(v);
+    assert_eq!(
+        text(&[m("raw-exports", 12, 3, 1)]),
+        "Merged raw-exports: 12 added, 3 replaced, 1 skipped"
+    );
+    assert_eq!(
+        text(&[m("raw-exports", 12, 0, 0)]),
+        "Merged raw-exports: 12 added"
+    );
+    assert_eq!(
+        text(&[m("raw-exports", 0, 3, 0)]),
+        "Merged raw-exports: 3 replaced"
+    );
+    assert_eq!(
+        text(&[m("raw-exports", 0, 0, 1)]),
+        "Merged raw-exports: 1 skipped"
+    );
+    assert_eq!(
+        text(&[m("raw-exports", 12, 0, 1)]),
+        "Merged raw-exports: 12 added, 1 skipped"
+    );
+    assert_eq!(
+        text(&[m("raw-exports", 0, 3, 1)]),
+        "Merged raw-exports: 3 replaced, 1 skipped"
+    );
+    assert_eq!(
+        text(&[m("raw-exports", 0, 0, 0)]),
+        "Merged raw-exports: nothing new"
+    );
+    assert_eq!(
+        text(&[m("a", 4, 0, 0), m("b", 1, 0, 1)]),
+        "Merged 2 folders: 5 added, 1 skipped"
+    );
+
+    // As a job's toast: a merge beside a plain item is the usual line.
+    let root = scratch("toast-mixed");
+    put(&root.join("src"), &[("photos/a", "A"), ("note.txt", "n")]);
+    put(&root.join("dest"), &[("photos/z", "Z")]);
+    let r = run(
+        JobKind::Copy,
+        &root,
+        &["photos", "note.txt"],
+        merge_then(Conflict::Skip),
+    );
+    assert_eq!(r.out.toast(JobKind::Copy).text, "Copied 2 items");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_clash_title_names_a_folder_as_one() {
+    let p = |kind| ConflictPrompt {
+        name: "raw-exports".into(),
+        kind,
+        ..Default::default()
+    };
+    assert_eq!(
+        conflict_title("Pictures", &p(ConflictKind::FolderFolder)),
+        "Pictures already has a folder “raw-exports”"
+    );
+    assert_eq!(
+        conflict_title("Pictures", &p(ConflictKind::FileFile)),
+        "Pictures already has “raw-exports”"
+    );
+}
+
+#[test]
+fn an_error_partway_through_a_merge_reaches_the_toast() {
+    let root = scratch("partial");
+    put(
+        &root.join("src"),
+        &[("photos/a", "A"), ("photos/b", "B"), ("photos/c", "C")],
+    );
+    put(&root.join("dest"), &[("photos/keep", "K")]);
+    fsops::FAIL_LANDING.with(|f| *f.borrow_mut() = Some("b".into()));
+    let r = run(
+        JobKind::Copy,
+        &root,
+        &["photos"],
+        merge_then(Conflict::Skip),
+    );
+    fsops::FAIL_LANDING.with(|f| *f.borrow_mut() = None);
+    let t = r.out.toast(JobKind::Copy);
+    assert!(t.text.starts_with("Merged ") && t.text.ends_with("into photos before an error"));
+    assert!(t.pinned);
+    let dest = tree(&root.join("dest"));
+    assert_eq!(dest["photos/keep"], "K", "the merge keeps what was there");
+    no_partials(&dest);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_replace_inside_a_merge_onto_a_phone_that_refuses_rename_keeps_the_original() {
+    let root = scratch("phone-merge-norename");
+    put(
+        &root.join("src"),
+        &[("photos/clash", "new"), ("photos/a", "A")],
+    );
+    put(&root.join("dest"), &[("photos/clash", "old")]);
+    let mut job = Job::new(
+        JobKind::Copy,
+        &root.join("src"),
+        vec!["photos".into()],
+        &root.join("dest"),
+    );
+    job.dest_media = true;
+    fsops::RENAME_FAULT.with(|f| f.set(fsops::RenameFault::All));
+    let r = run_job(&job, &root, &mut merge_then(Conflict::Replace));
+    fsops::RENAME_FAULT.with(|f| f.set(fsops::RenameFault::None));
+    assert_eq!(r.out.failed.len(), 1, "{:?}", r.out);
+    let dest = tree(&root.join("dest"));
+    assert_eq!(dest["photos/clash"], "old", "never deleted first");
+    no_partials(&dest);
+    fs::remove_dir_all(&root).unwrap();
+}

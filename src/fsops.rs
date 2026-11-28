@@ -12,7 +12,7 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
@@ -95,6 +95,44 @@ pub struct ConflictPrompt {
     /// folder can't be read.
     pub existing_items: Option<usize>,
     pub incoming_items: Option<usize>,
+    /// Where the clash is inside a folder merge, relative to the job's
+    /// destination ("raw-exports/2026/IMG_0412.jpg"); None at the top.
+    pub rel: Option<String>,
+    /// For a folder merge, what it would add and ask about; None when
+    /// counting took longer than [`scan_budget`].
+    pub merge: Option<MergeCount>,
+    /// How many clashes of this kind the job expects to ask about, this
+    /// one included; None when the job's count ran over the budget.
+    pub of_kind: Option<usize>,
+    /// The existing folder is the incoming folder itself (a copy pasted
+    /// where it came from): it can't merge into itself.
+    pub same_item: bool,
+}
+
+/// What merging one folder into another would do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MergeCount {
+    /// Files and links that aren't in the destination yet.
+    pub adds: usize,
+    /// Clashes inside that Robin would ask about (files, folders, or a
+    /// file against a folder).
+    pub clashes: usize,
+}
+
+impl ConflictPrompt {
+    /// A file against a folder, either way round. Neither can replace the
+    /// other.
+    pub fn mixed(&self) -> bool {
+        matches!(
+            self.kind,
+            ConflictKind::FileFolder | ConflictKind::FolderFile
+        )
+    }
+
+    /// Whether [Replace] (for two folders, [Merge]) may be chosen.
+    pub fn can_replace(&self) -> bool {
+        !self.mixed() && !(self.kind == ConflictKind::FolderFolder && self.same_item)
+    }
 }
 
 /// What clashes with what, (existing, incoming). An "apply to all"
@@ -129,11 +167,21 @@ impl ConflictKind {
 #[derive(Debug, Default)]
 pub struct ConflictPolicy {
     remembered: [Option<Conflict>; 4],
+    /// How many clashes of each kind the job expects, from its up-front
+    /// count; None when that ran over the budget.
+    expected: Option<[usize; 4]>,
+    asked: [usize; 4],
 }
 
 impl ConflictPolicy {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The job's expected clashes per kind, as [`ConflictKind`] order:
+    /// file-file, folder-folder, file-folder, folder-file.
+    pub fn expect(&mut self, counts: Option<[usize; 4]>) {
+        self.expected = counts;
     }
 
     pub fn choose(
@@ -145,7 +193,14 @@ impl ConflictPolicy {
         if let Some(action) = self.remembered[slot] {
             return Ok(action);
         }
-        let choice = ask(prompt)?;
+        // Skipping or keeping a folder drops the clashes inside it, so
+        // this is an upper bound; it never reads below 1.
+        let mut asking = prompt.clone();
+        asking.of_kind = self
+            .expected
+            .map(|e| e[slot].saturating_sub(self.asked[slot]).max(1));
+        self.asked[slot] += 1;
+        let choice = ask(&asking)?;
         if choice.apply_all {
             self.remembered[slot] = Some(choice.action);
         }
@@ -348,10 +403,13 @@ pub fn copy_file(
         replace,
     }) = dest
     else {
+        note_skipped();
         return Ok(CopyOutcome::Skipped);
     };
     if opts.plain {
-        return copy_plain(src, from, dest_parent, &dest_name, replace, opts);
+        let out = copy_plain(src, from, dest_parent, &dest_name, replace, opts)?;
+        note_landed(replace);
+        return Ok(out);
     }
     let to_c = component(dest_name.as_os_str())?;
     let tmp_name = partial_name();
@@ -423,6 +481,7 @@ pub fn copy_file(
         })?;
     }
     guard.live = false;
+    note_landed(replace);
     Ok(CopyOutcome::Copied)
 }
 
@@ -713,6 +772,20 @@ pub struct TransferReport {
     pub merges: Vec<PartialMerge>,
     /// Things a cancel or error cleanup landed but couldn't take back.
     pub leftovers: Vec<String>,
+    /// Folders merged into an existing one, for the done toast.
+    pub merged: Vec<MergedFolder>,
+}
+
+/// A finished merge of one folder into the same-named folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MergedFolder {
+    pub name: String,
+    /// Files and links that weren't there before (a Keep both counts).
+    pub added: usize,
+    /// Files and links that overwrote one.
+    pub replaced: usize,
+    /// Items left alone, and left in the source on a move.
+    pub skipped: usize,
 }
 
 /// A merge into an existing folder that an error stopped partway.
@@ -924,6 +997,21 @@ pub fn copy_instead(
     to: &std::ffi::OsStr,
     copy: CopyOpts<'_>,
 ) -> Result<(CopyOutcome, TransferReport)> {
+    let mut report = TransferReport::default();
+    let outcome = copy_instead_into(parent, from, dest_parent, to, copy, &mut report)?;
+    Ok((outcome, report))
+}
+
+/// [`copy_instead`], keeping what it learned in `report` even when it
+/// ends in an error, so a merge an error stopped can say how far it got.
+pub fn copy_instead_into(
+    parent: &DirFd,
+    from: &std::ffi::OsStr,
+    dest_parent: &DirFd,
+    to: &std::ffi::OsStr,
+    copy: CopyOpts<'_>,
+    report: &mut TransferReport,
+) -> Result<CopyOutcome> {
     // A folder we can't open can't be copied either: refuse before copying.
     let from_c = component(from)?;
     let stat = rustix::fs::statat(parent.as_fd(), from_c.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)
@@ -938,12 +1026,13 @@ pub fn copy_instead(
         force_copy: true,
         fail_before_unlink: false,
         copy,
-        report: TransferReport::default(),
+        report: std::mem::take(report),
         check_removable: false,
         keep_source: true,
     };
-    let outcome = move_child(parent, from, dest_parent, to, &mut opts)?;
-    Ok((outcome, opts.report))
+    let outcome = move_child(parent, from, dest_parent, to, &mut opts);
+    *report = opts.report;
+    outcome
 }
 
 /// Act on the move-refused dialog. Cancel does nothing and returns `None`.
@@ -1133,19 +1222,35 @@ fn move_child_untracked(
     to: &std::ffi::OsStr,
     opts: &mut MoveOpts<'_>,
 ) -> Result<CopyOutcome> {
+    let mut merge_preset = false;
     if !opts.force_copy {
         let from_c = component(from)?;
         let to_c = component(to)?;
         let outcome = match rename_noreplace(parent.as_fd(), &from_c, dest_parent.as_fd(), &to_c) {
             Ok(()) => Some(CopyOutcome::Copied),
             Err(err) if err == Errno::XDEV => None,
-            Err(err) if err == Errno::EXIST => Some(replace_or_rename(
-                parent,
-                from,
-                dest_parent,
-                to,
-                &mut opts.copy,
-            )?),
+            Err(err) if err == Errno::EXIST => {
+                if both_folders(parent, from, dest_parent, to)? {
+                    // Two folders merge: ask once, then copy the contents
+                    // in (the source goes only as items land).
+                    match settle_conflict(parent, from, dest_parent, to, &mut opts.copy)? {
+                        Conflict::Skip => return Ok(CopyOutcome::Skipped),
+                        Conflict::Rename => Some(rename_to_fresh(parent, from, dest_parent, to)?),
+                        Conflict::Replace => {
+                            merge_preset = true;
+                            None
+                        }
+                    }
+                } else {
+                    Some(replace_or_rename(
+                        parent,
+                        from,
+                        dest_parent,
+                        to,
+                        &mut opts.copy,
+                    )?)
+                }
+            }
             Err(err) => return Err(Error::from_errno(to, err)),
         };
         if let Some(outcome) = outcome {
@@ -1166,7 +1271,36 @@ fn move_child_untracked(
             return Err(Error::NotRemovable(blocked));
         }
     }
-    move_entry(parent, from, dest_parent, to, opts, stat.st_dev, &rel, 0)
+    if merge_preset {
+        PRESET.with(|p| p.set(Some(Conflict::Replace)));
+    }
+    let out = move_entry(parent, from, dest_parent, to, opts, stat.st_dev, &rel, 0);
+    PRESET.with(|p| p.set(None));
+    out
+}
+
+/// Both names are folders (not links to folders).
+fn both_folders(
+    parent: &DirFd,
+    from: &std::ffi::OsStr,
+    dest_parent: &DirFd,
+    to: &std::ffi::OsStr,
+) -> Result<bool> {
+    Ok(is_directory(parent, from)? && is_directory(dest_parent, to)?)
+}
+
+/// Keep both, by rename, for an item that can't be taken in place.
+fn rename_to_fresh(
+    parent: &DirFd,
+    from: &std::ffi::OsStr,
+    dest_parent: &DirFd,
+    to: &std::ffi::OsStr,
+) -> Result<CopyOutcome> {
+    let from_c = component(from)?;
+    land_keep_both(dest_parent, to, fresh_name(dest_parent, to)?, |c| {
+        rename_noreplace(parent.as_fd(), &from_c, dest_parent.as_fd(), c)
+    })?;
+    Ok(CopyOutcome::Copied)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1188,6 +1322,7 @@ fn move_entry(
         .map_err(|e| Error::from_errno(from, e))?;
     let out = match classify(stat.st_mode, stat.st_dev, root_dev) {
         EntryKind::Skip(reason) => {
+            note_skipped();
             opts.report.skipped.push(SkippedEntry {
                 path: rel.to_path_buf(),
                 reason,
@@ -1246,6 +1381,7 @@ fn move_symlink(
         replace,
     }) = resolve_dest_name(dest_parent, to, stat, None, &mut opts.copy)?
     else {
+        note_skipped();
         return Ok(CopyOutcome::Skipped);
     };
     if replace
@@ -1282,6 +1418,7 @@ fn move_symlink(
         })?
     };
     guard.live = false;
+    note_landed(replace);
     rustix::fs::fsync(dest_parent.as_fd()).map_err(|e| Error::from_errno(&dest_name, e))?;
     if opts.fail_before_unlink {
         return Err(Error::Message(
@@ -1447,6 +1584,7 @@ fn move_directory_inner(
         replace,
     }) = dest
     else {
+        note_skipped();
         return Ok(CopyOutcome::Skipped);
     };
     // Replace merges into the existing folder; anything else makes a new
@@ -1469,6 +1607,9 @@ fn move_directory_inner(
         })?;
         (name, true)
     };
+    // A merge into an existing folder keeps count for the done toast.
+    let scope = (depth == 0 && !created)
+        .then(|| TallyScope::begin(dest_name.to_string_lossy().into_owned()));
     let src = parent.open_dir_nofollow(from)?;
     let dst = dest_parent.open_dir_nofollow(dest_name.as_os_str())?;
     let dst_id =
@@ -1490,6 +1631,9 @@ fn move_directory_inner(
     let merges_before = opts.report.merges.len();
     let children = (|| -> Result<()> {
         listing = src.list()?;
+        // By name, so a merge asks its questions in the same order every
+        // time instead of the disk's.
+        listing.sort_by(|a, b| a.name.cmp(&b.name));
         for (i, entry) in listing.iter().enumerate() {
             stopped_at = i;
             if opts.copy.cancel.is_cancelled() {
@@ -1599,6 +1743,9 @@ fn move_directory_inner(
     }
     children?;
     sync_dir(&dst, opts.copy.plain, &dest_name)?;
+    if let Some(scope) = &scope {
+        opts.report.merged.push(scope.result());
+    }
     if !all_copied {
         return Ok(CopyOutcome::Skipped);
     }
@@ -2340,6 +2487,60 @@ fn undo_landed(
 }
 
 thread_local! {
+    /// What the running folder merge has added, replaced and skipped.
+    static TALLY: std::cell::RefCell<Option<MergedFolder>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Count an item landed inside the running merge, if there is one.
+fn note_landed(replaced: bool) {
+    TALLY.with(|t| {
+        if let Some(t) = t.borrow_mut().as_mut() {
+            if replaced {
+                t.replaced += 1;
+            } else {
+                t.added += 1;
+            }
+        }
+    });
+}
+
+fn note_skipped() {
+    TALLY.with(|t| {
+        if let Some(t) = t.borrow_mut().as_mut() {
+            t.skipped += 1;
+        }
+    });
+}
+
+/// A merge's tally for as long as it runs; the one outside it comes back
+/// when this goes, however the merge ended.
+struct TallyScope {
+    outer: Option<MergedFolder>,
+}
+
+impl TallyScope {
+    fn begin(name: String) -> Self {
+        let fresh = MergedFolder {
+            name,
+            ..Default::default()
+        };
+        Self {
+            outer: TALLY.with(|t| t.borrow_mut().replace(fresh)),
+        }
+    }
+
+    fn result(&self) -> MergedFolder {
+        TALLY.with(|t| t.borrow().clone().unwrap_or_default())
+    }
+}
+
+impl Drop for TallyScope {
+    fn drop(&mut self) {
+        TALLY.with(|t| *t.borrow_mut() = self.outer.take());
+    }
+}
+
+thread_local! {
     /// The destination path of the folder being filled, relative to the
     /// job's destination folder.
     static DEST_AT: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) };
@@ -2449,9 +2650,20 @@ fn settle_conflict_stat(
         AtFlags::SYMLINK_NOFOLLOW,
     )
     .map_err(|e| Error::from_errno(to, e))?;
+    let kind = ConflictKind::of(is_dir(existing.st_mode), is_dir(incoming.st_mode));
+    let same_item = kind == ConflictKind::FolderFolder && ident(&existing) == ident(incoming);
+    let preset = PRESET.with(|p| p.take());
+    let merge = (preset.is_none() && kind == ConflictKind::FolderFolder && !same_item)
+        .then(|| {
+            let (src_parent, src_name) = incoming_dir?;
+            let src = src_parent.open_dir_nofollow(src_name).ok()?;
+            let dst = dest_parent.open_dir_nofollow(to).ok()?;
+            count_merge(&src, &dst, Instant::now() + scan_budget())
+        })
+        .flatten();
     let prompt = ConflictPrompt {
         name: to.to_string_lossy().into_owned(),
-        kind: ConflictKind::of(is_dir(existing.st_mode), is_dir(incoming.st_mode)),
+        kind,
         existing_size: existing.st_size as u64,
         existing_mtime: existing.st_mtime,
         incoming_size: incoming.st_size as u64,
@@ -2462,8 +2674,167 @@ fn settle_conflict_stat(
         incoming_items: is_dir(incoming.st_mode)
             .then(|| incoming_dir.and_then(|(d, n)| items_in(d, n)))
             .flatten(),
+        rel: DEST_AT.with(|d| {
+            let at = d.borrow();
+            (!at.as_os_str().is_empty()).then(|| at.join(to).display().to_string())
+        }),
+        merge,
+        of_kind: None,
+        same_item,
     };
-    opts.policy.choose(&prompt, opts.ask)
+    let action = match preset {
+        Some(action) => action,
+        None => opts.policy.choose(&prompt, opts.ask)?,
+    };
+    if action == Conflict::Replace && !prompt.can_replace() {
+        // The dialog doesn't offer it; this is for a remembered answer.
+        return Err(if prompt.mixed() {
+            Error::Message(format!(
+                "{}: a file and a folder can't replace each other",
+                prompt.name
+            ))
+        } else {
+            Error::SelfMerge(prompt.name)
+        });
+    }
+    Ok(action)
+}
+
+thread_local! {
+    /// How long counting a merge or a job's clashes may run.
+    static SCAN_BUDGET: std::cell::Cell<Duration> = const { std::cell::Cell::new(SCAN_LIMIT) };
+    /// A clash already answered before the copy walks into it: the same
+    /// choice, not asked twice.
+    static PRESET: std::cell::Cell<Option<Conflict>> = const { std::cell::Cell::new(None) };
+}
+
+/// How long Robin spends counting a merge before the dialog opens.
+pub const SCAN_LIMIT: Duration = Duration::from_millis(200);
+
+pub fn scan_budget() -> Duration {
+    SCAN_BUDGET.with(|b| b.get())
+}
+
+/// Tests and renders set this to show the fallback; `Duration::ZERO`
+/// gives up at once.
+#[doc(hidden)]
+pub fn set_scan_budget(d: Duration) {
+    SCAN_BUDGET.with(|b| b.set(d));
+}
+
+/// What a walk over a merge found.
+#[derive(Default)]
+struct Scan {
+    adds: usize,
+    by_kind: [usize; 4],
+}
+
+/// Files and links in the tree at `name`, or None when time ran out.
+fn count_files(
+    parent: &DirFd,
+    name: &std::ffi::OsStr,
+    until: Instant,
+    depth: u32,
+) -> Option<usize> {
+    let c = component(name).ok()?;
+    let st = rustix::fs::statat(parent.as_fd(), c.as_c_str(), AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    if !is_dir(st.st_mode) {
+        return Some(1);
+    }
+    if depth >= MAX_DEPTH {
+        return Some(0);
+    }
+    let Ok(dir) = parent.open_dir_nofollow(name) else {
+        return Some(0);
+    };
+    let mut n = 0;
+    for e in dir.list().ok()? {
+        if Instant::now() >= until {
+            return None;
+        }
+        n += count_files(&dir, &e.name, until, depth + 1)?;
+    }
+    Some(n)
+}
+
+/// Walk `src` against `dst`, counting what merging would add and which
+/// clashes it would ask about. Folders in both are walked into; a folder
+/// only in `src` is counted by its files. None when `until` passes.
+fn scan_pair(src: &DirFd, dst: &DirFd, until: Instant, depth: u32, out: &mut Scan) -> Option<()> {
+    if depth >= MAX_DEPTH {
+        return Some(());
+    }
+    for e in src.list().ok()? {
+        if Instant::now() >= until {
+            return None;
+        }
+        let sc = component(&e.name).ok()?;
+        let incoming =
+            rustix::fs::statat(src.as_fd(), sc.as_c_str(), AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        let existing =
+            match rustix::fs::statat(dst.as_fd(), sc.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(st) => st,
+                Err(_) => {
+                    out.adds += count_files(src, &e.name, until, depth + 1)?;
+                    continue;
+                }
+            };
+        let kind = ConflictKind::of(is_dir(existing.st_mode), is_dir(incoming.st_mode));
+        out.by_kind[kind.index()] += 1;
+        if kind == ConflictKind::FolderFolder && ident(&existing) != ident(&incoming) {
+            let (Ok(s), Ok(d)) = (
+                src.open_dir_nofollow(&e.name),
+                dst.open_dir_nofollow(&e.name),
+            ) else {
+                continue;
+            };
+            scan_pair(&s, &d, until, depth + 1, out)?;
+        }
+    }
+    Some(())
+}
+
+/// What merging `src` into the existing folder `dst` adds and asks about.
+pub fn count_merge(src: &DirFd, dst: &DirFd, until: Instant) -> Option<MergeCount> {
+    let mut scan = Scan::default();
+    scan_pair(src, dst, until, 0, &mut scan)?;
+    Some(MergeCount {
+        adds: scan.adds,
+        clashes: scan.by_kind.iter().sum(),
+    })
+}
+
+/// How many clashes of each kind a job's items would ask about, for the
+/// dialog's "Apply to all N …". None when counting passed `until`. It is
+/// an upper bound: skipping a folder drops the clashes inside it.
+pub fn count_clashes(
+    src: &DirFd,
+    names: &[std::ffi::OsString],
+    dest: &DirFd,
+    until: Instant,
+) -> Option<[usize; 4]> {
+    let mut scan = Scan::default();
+    for name in names {
+        let c = component(name).ok()?;
+        let Ok(incoming) = rustix::fs::statat(src.as_fd(), c.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)
+        else {
+            continue;
+        };
+        let Ok(existing) =
+            rustix::fs::statat(dest.as_fd(), c.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)
+        else {
+            continue;
+        };
+        let kind = ConflictKind::of(is_dir(existing.st_mode), is_dir(incoming.st_mode));
+        scan.by_kind[kind.index()] += 1;
+        if kind == ConflictKind::FolderFolder && ident(&existing) != ident(&incoming) {
+            let (Ok(s), Ok(d)) = (src.open_dir_nofollow(name), dest.open_dir_nofollow(name)) else {
+                continue;
+            };
+            scan_pair(&s, &d, until, 0, &mut scan)?;
+        }
+    }
+    Some(scan.by_kind)
 }
 
 /// How many entries a folder holds, for the conflict dialog.
@@ -3210,13 +3581,15 @@ mod tests {
         })
     }
 
-    /// Names in the order the folder lists them, which is the order a
+    /// Names sorted, which is the order a
     /// move walks them.
     fn listed(dir: &Path) -> Vec<String> {
-        std::fs::read_dir(dir)
+        let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect()
+            .collect();
+        names.sort();
+        names
     }
 
     #[test]

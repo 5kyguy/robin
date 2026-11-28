@@ -135,6 +135,13 @@ pub fn known(view: &str) -> bool {
             | "dnd-move"
             | "dnd-refused"
             | "conflict-live"
+            | "merge-dialog"
+            | "merge-nested-file"
+            | "merge-fallback"
+            | "merge-mixed"
+            | "merge-self"
+            | "merge-done"
+            | "merge-refused"
             | "move-refused-many"
             | "progress"
             | "confirm-delete"
@@ -425,7 +432,8 @@ fn apply_scene(ui: &AppWindow, view: &str) {
             "confirm-delete-permanent" => "delete",
             "conflict" => "conflict",
             "conflict-all" => "conflict-all",
-            "conflict-live" => "conflict-live",
+            "conflict-live" | "merge-dialog" | "merge-nested-file" | "merge-fallback"
+            | "merge-mixed" | "merge-self" => "conflict-live",
             "progress-1" => "progress-1",
             "progress-3" => "progress-3",
             "progress-error" => "progress-error",
@@ -1546,9 +1554,9 @@ fn fileops_scene(ui: &AppWindow, view: &str) {
                     incoming_mtime: 1_793_400_000,
                     existing_items: Some(48),
                     incoming_items: Some(31),
+                    ..Default::default()
                 },
                 dest: "SANDISK".into(),
-                left: 4,
             };
             crate::app::conflict_props(ui, &ask, false);
             ui.set_dialog_focus(1);
@@ -1744,6 +1752,88 @@ fn fileops_scene(ui: &AppWindow, view: &str) {
             ui.set_toast_tone("warning".into());
             ui.set_toast_glyph(crate::app::toast_glyph("warning").into());
             ui.set_toast_text(crate::app::removed_text(&["SANDISK".to_string()]).into());
+            ui.set_toast_action("".into());
+            crate::app::set_toast_rows(ui, &crate::app::detail_rows(&[], false, false));
+        }
+        "merge-dialog" | "merge-nested-file" | "merge-fallback" | "merge-mixed" | "merge-self" => {
+            use crate::fsops::{ConflictKind, ConflictPrompt, MergeCount};
+            let prompt = match view {
+                "merge-nested-file" => ConflictPrompt {
+                    name: "IMG_0412.jpg".into(),
+                    kind: ConflictKind::FileFile,
+                    existing_size: 6_200_000,
+                    existing_mtime: 1_792_000_000,
+                    incoming_size: 4_100_000,
+                    incoming_mtime: 1_793_400_000,
+                    rel: Some("raw-exports/2026/IMG_0412.jpg".into()),
+                    of_kind: Some(3),
+                    ..Default::default()
+                },
+                "merge-mixed" => ConflictPrompt {
+                    name: "raw-exports".into(),
+                    kind: ConflictKind::FileFolder,
+                    existing_size: 6_200_000,
+                    existing_mtime: 1_792_000_000,
+                    incoming_size: 4096,
+                    incoming_mtime: 1_793_400_000,
+                    incoming_items: Some(31),
+                    of_kind: Some(1),
+                    ..Default::default()
+                },
+                _ => ConflictPrompt {
+                    name: "raw-exports".into(),
+                    kind: ConflictKind::FolderFolder,
+                    existing_size: 4096,
+                    existing_mtime: 1_792_000_000,
+                    incoming_size: 4096,
+                    incoming_mtime: 1_793_400_000,
+                    existing_items: Some(48),
+                    incoming_items: Some(31),
+                    merge: match view {
+                        "merge-fallback" => None,
+                        _ => Some(MergeCount {
+                            adds: 12,
+                            clashes: 4,
+                        }),
+                    },
+                    of_kind: (view != "merge-fallback").then_some(3),
+                    same_item: view == "merge-self",
+                    ..Default::default()
+                },
+            };
+            let ask = crate::app::ConflictAsk {
+                prompt,
+                dest: "Pictures".into(),
+            };
+            crate::app::conflict_props(ui, &ask, false);
+            ui.set_dialog_focus(1);
+        }
+        "merge-done" | "merge-refused" => {
+            let out = if view == "merge-done" {
+                crate::ops::Outcome {
+                    done: 1,
+                    report: crate::fsops::TransferReport {
+                        merged: vec![crate::fsops::MergedFolder {
+                            name: "raw-exports".into(),
+                            added: 12,
+                            replaced: 3,
+                            skipped: 1,
+                        }],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            } else {
+                crate::ops::Outcome {
+                    self_merges: vec!["raw-exports".into()],
+                    ..Default::default()
+                }
+            };
+            let t = out.toast(crate::ops::JobKind::Copy);
+            ui.set_toast_on(true);
+            ui.set_toast_tone(t.tone.into());
+            ui.set_toast_glyph(crate::app::toast_glyph(t.tone).into());
+            ui.set_toast_text(t.text.into());
             ui.set_toast_action("".into());
             crate::app::set_toast_rows(ui, &crate::app::detail_rows(&[], false, false));
         }

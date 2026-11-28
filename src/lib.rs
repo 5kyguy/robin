@@ -35,6 +35,9 @@ pub mod video;
 pub mod viewer;
 pub mod watch;
 
+#[cfg(test)]
+mod folder_merge_tests;
+
 pub use error::{Error, Result};
 
 slint::include_modules!();

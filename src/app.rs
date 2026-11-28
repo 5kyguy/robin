@@ -69,9 +69,6 @@ pub struct ConflictAsk {
     pub prompt: ConflictPrompt,
     /// The destination folder's name for the title.
     pub dest: String,
-    /// Items left in the job, including this one; the toggle offers to
-    /// answer them all.
-    pub left: usize,
 }
 
 impl Dialog {
@@ -1849,6 +1846,7 @@ impl Controller {
                 0 => None,
                 1 => Some(Conflict::Skip),
                 2 => Some(Conflict::Rename),
+                3 if !ask.prompt.can_replace() => return Action::None,
                 3 => Some(Conflict::Replace),
                 4 => {
                     self.focus = 4;
@@ -2027,6 +2025,7 @@ impl Controller {
             && !outcome.cancelled
             && outcome.failed.is_empty()
             && outcome.refused.is_empty()
+            && outcome.self_merges.is_empty()
             && outcome.done == job.names.len()
         {
             self.clip.cut_moved(job);
@@ -3663,6 +3662,33 @@ pub fn go(dir: PathBuf) {
 /// Renders: a press of a state button, e.g. a waiting phone's [Retry].
 pub fn press_state(which: &str) {
     with_state(|ui, _| ui.invoke_state_action(which.into()));
+}
+
+/// How a render answers a name clash: the destination's name and the
+/// prompt in, the choice out (or `Err(Cancelled)`).
+pub type ScriptedAsk = Box<dyn FnMut(&str, &ConflictPrompt) -> Result<ConflictChoice>>;
+
+thread_local! {
+    static SCRIPTED_ASK: RefCell<Option<ScriptedAsk>> = const { RefCell::new(None) };
+}
+
+/// Renders: answer the next jobs' name clashes with `answer`.
+pub fn script_conflicts(answer: ScriptedAsk) {
+    SCRIPTED_ASK.with(|a| *a.borrow_mut() = Some(answer));
+}
+
+/// Renders: put up the conflict dialog for `ask`, as the job thread would.
+pub fn show_conflict(ask: ConflictAsk) {
+    with_state(|ui, st| {
+        apply(
+            &ui,
+            st,
+            Action::Open(Dialog::Conflict {
+                ask,
+                apply_all: false,
+            }),
+        )
+    });
 }
 
 /// Renders: queue a job as a paste or drop would.
@@ -7911,7 +7937,23 @@ fn pump(ui: &AppWindow, st: &Shared) {
             preflight_refused(ui, st, &name, p);
             return;
         }
-        let outcome = ops::run(&job, &env, &cancel, &mut |_| {});
+        // A render may script the answers to name clashes; without a
+        // script every clash keeps both.
+        let mut script = SCRIPTED_ASK.with(|a| a.borrow_mut().take());
+        let dest_name = job.dest.file_name().map_or_else(
+            || job.dest.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let outcome = match script.as_mut() {
+            Some(answer) => {
+                let mut ask = |p: &ConflictPrompt| answer(&dest_name, p);
+                ops::run_asking(&job, &env, &cancel, &mut |_| {}, &mut ask)
+            }
+            None => ops::run(&job, &env, &cancel, &mut |_| {}),
+        };
+        if let Some(answer) = script {
+            SCRIPTED_ASK.with(|a| *a.borrow_mut() = Some(answer));
+        }
         done(ui, st, job, outcome);
         return;
     }
@@ -7926,15 +7968,11 @@ fn pump(ui: &AppWindow, st: &Shared) {
             });
             return;
         }
-        let total = job.names.len();
-        let mut seen = 0usize;
         let mut ask = |prompt: &ConflictPrompt| -> Result<ConflictChoice> {
-            seen += 1;
             let (tx, rx) = mpsc::channel();
             let ask = ConflictAsk {
                 prompt: prompt.clone(),
                 dest: dest.clone(),
-                left: total.saturating_sub(seen - 1).max(1),
             };
             let _ = slint::invoke_from_event_loop(move || {
                 with_state(|ui, st| ask_conflict(&ui, st, ask, tx));
@@ -8000,24 +8038,31 @@ fn ask_conflict(
 
 pub fn conflict_props(ui: &AppWindow, ask: &ConflictAsk, apply_all: bool) {
     let p = &ask.prompt;
-    ui.set_conflict_title(format!("{} already has “{}”", ask.dest, p.name).into());
-    ui.set_conflict_name(p.name.as_str().into());
     let folders = p.kind == ConflictKind::FolderFolder;
-    let ext = if folders {
-        "Folder".into()
-    } else {
-        Path::new(&p.name)
-            .extension()
-            .map(|e| format!("{} file", e.to_string_lossy().to_uppercase()))
-            .unwrap_or_else(|| "File".into())
-    };
-    ui.set_conflict_kind(ext.into());
     let (existing_dir, incoming_dir) = match p.kind {
         ConflictKind::FileFile => (false, false),
         ConflictKind::FolderFolder => (true, true),
         ConflictKind::FileFolder => (false, true),
         ConflictKind::FolderFile => (true, false),
     };
+    ui.set_conflict_title(conflict_title(&ask.dest, p).into());
+    ui.set_conflict_name(p.name.as_str().into());
+    let kind_of = |dir: bool| -> SharedString {
+        if dir {
+            "Folder".into()
+        } else {
+            Path::new(&p.name)
+                .extension()
+                .map(|e| format!("{} file", e.to_string_lossy().to_uppercase()))
+                .unwrap_or_else(|| "File".into())
+                .into()
+        }
+    };
+    ui.set_conflict_kind(kind_of(existing_dir));
+    ui.set_conflict_incoming_kind(kind_of(incoming_dir));
+    ui.set_conflict_rel(p.rel.clone().unwrap_or_default().into());
+    ui.set_conflict_counts(counts_line(p).into());
+    ui.set_conflict_replace_enabled(p.can_replace());
     ui.set_conflict_existing_size(
         size_line(existing_dir, p.existing_size, p.existing_items).into(),
     );
@@ -8042,11 +8087,19 @@ pub fn conflict_props(ui: &AppWindow, ask: &ConflictAsk, apply_all: bool) {
         keep_both_name(&p.name)
     };
     ui.set_conflict_hint(format!("Keep both saves it as {both}").into());
-    ui.set_conflict_note(cancel_note(folders).into());
-    // Replace (or Merge) is the primary button, amber when what it
-    // overwrites is newer than what replaces it.
-    ui.set_conflict_replace_warn(p.existing_mtime > p.incoming_mtime);
-    ui.set_conflict_apply_label(apply_label(p.kind, ask.left).into());
+    ui.set_conflict_note(
+        if p.can_replace() {
+            cancel_note(folders)
+        } else {
+            ""
+        }
+        .into(),
+    );
+    // Replace is the primary button, amber when what it overwrites is
+    // newer than what replaces it. Merge stays accent: it overwrites
+    // nothing by itself.
+    ui.set_conflict_replace_warn(!folders && p.existing_mtime > p.incoming_mtime);
+    ui.set_conflict_apply_label(apply_label(p.kind, p.of_kind).into());
     ui.set_conflict_apply(apply_all);
 }
 
@@ -8125,18 +8178,62 @@ pub fn cancel_note(folders: bool) -> &'static str {
     }
 }
 
-/// The apply-to-all toggle names the kind of clash it covers, since an
-/// answer only carries over to clashes of that kind.
-pub fn apply_label(kind: ConflictKind, left: usize) -> String {
+/// The dialog's title: a folder is named as one, since the clash may be
+/// deep inside a merge and the path line says where.
+pub fn conflict_title(dest: &str, p: &ConflictPrompt) -> String {
+    let existing_folder = matches!(
+        p.kind,
+        ConflictKind::FolderFolder | ConflictKind::FolderFile
+    );
+    if existing_folder {
+        format!("{dest} already has a folder “{}”", p.name)
+    } else {
+        format!("{dest} already has “{}”", p.name)
+    }
+}
+
+/// The muted line under a folder clash's cards: what merging adds and
+/// asks about, counted before the dialog opened.
+pub fn counts_line(p: &ConflictPrompt) -> String {
+    if p.mixed() {
+        return "A file and a folder can't replace each other".into();
+    }
+    if p.kind != ConflictKind::FolderFolder {
+        return String::new();
+    }
+    if p.same_item {
+        return format!("Can't merge {} into itself", p.name);
+    }
+    let Some(m) = p.merge else {
+        return "Merge adds the items that aren't already there".into();
+    };
+    let items = ops::count(m.adds);
+    match (m.adds, m.clashes) {
+        (0, 0) => "Merge adds nothing: everything is already there".into(),
+        (_, 0) => format!("Merge adds {items} and nothing clashes"),
+        (0, c) => format!(
+            "Merge adds nothing new and asks about {c} that clash{}",
+            if c == 1 { "es" } else { "" }
+        ),
+        (_, c) => format!(
+            "Merge adds {items} and asks about {c} that clash{}",
+            if c == 1 { "es" } else { "" }
+        ),
+    }
+}
+
+/// The apply-to-all toggle names the kind of clash it covers, and how
+/// many the job expects of that kind, since an answer only carries over
+/// to clashes of that kind.
+pub fn apply_label(kind: ConflictKind, of_kind: Option<usize>) -> String {
     let what = match kind {
         ConflictKind::FileFile => "file conflicts",
         ConflictKind::FolderFolder => "folder conflicts",
         ConflictKind::FileFolder | ConflictKind::FolderFile => "file-and-folder conflicts",
     };
-    if left > 1 {
-        format!("Apply to the rest of the {what} ({})", left - 1)
-    } else {
-        format!("Apply to the rest of the {what}")
+    match of_kind {
+        Some(n) if n > 1 => format!("Apply to all {n} {what}"),
+        _ => format!("Apply to all {what}"),
     }
 }
 
@@ -8206,7 +8303,12 @@ fn done(ui: &AppWindow, st: &Shared, job: Job, outcome: Outcome) {
         toast.text = yanked_text(&name, &job, outcome.done);
         toast.undo = false;
     }
-    if outcome.done > 0 || !toast.details.is_empty() || outcome.cancelled || was_yanked {
+    if outcome.done > 0
+        || !toast.details.is_empty()
+        || outcome.cancelled
+        || was_yanked
+        || !outcome.self_merges.is_empty()
+    {
         if toast.undo {
             st.borrow_mut().undo = outcome.trashed.clone();
         }
@@ -10097,7 +10199,6 @@ mod tests {
             ask: ConflictAsk {
                 prompt: prompt(),
                 dest: "SANDISK".into(),
-                left: 3,
             },
             apply_all: false,
         });
@@ -10212,12 +10313,12 @@ mod tests {
     #[test]
     fn toggle_names_the_kind_of_conflict() {
         assert_eq!(
-            apply_label(ConflictKind::FileFile, 4),
-            "Apply to the rest of the file conflicts (3)"
+            apply_label(ConflictKind::FileFile, Some(4)),
+            "Apply to all 4 file conflicts"
         );
         assert_eq!(
-            apply_label(ConflictKind::FolderFolder, 3),
-            "Apply to the rest of the folder conflicts (2)"
+            apply_label(ConflictKind::FolderFolder, Some(3)),
+            "Apply to all 3 folder conflicts"
         );
         let folders = ConflictPrompt {
             kind: ConflictKind::FolderFolder,

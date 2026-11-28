@@ -1074,6 +1074,14 @@ export component AppWindow inherits Window {
     in property <bool> refusal-can-copy: true;
     in property <string> refusal-body: "";
     in property <string> conflict-replace-label: "Replace";
+    // False when a file and a folder clash, or a folder would merge into
+    // itself: [Replace] / [Merge] is dimmed and does nothing.
+    in property <bool> conflict-replace-enabled: true;
+    // The clash's path inside a merge, under the title; the merge's
+    // counts under the cards. Empty hides the line.
+    in property <string> conflict-rel: "";
+    in property <string> conflict-counts: "";
+    in property <string> conflict-incoming-kind: "JPEG image";
     in property <bool> conflict-existing-folder: false;
     in property <bool> conflict-incoming-folder: false;
     in property <string> refusal-dismiss: "Cancel";
@@ -3122,6 +3130,11 @@ export component AppWindow inherits Window {
     if !harness && (overlay == "conflict" || overlay == "conflict-all" || overlay == "conflict-live"): Rectangle {
         property <bool> live: overlay == "conflict-live";
         property <bool> apply: live ? conflict-apply : overlay == "conflict-all";
+        // Two optional lines push the rest down, when the window is tall
+        // enough to keep the dialog inside it: the clash's path inside a
+        // merge under the title, and the merge's counts under the cards.
+        property <length> ry: live && conflict-rel != "" && self.height >= 378px ? 18px : 0px;
+        property <length> cy: ry + (live && conflict-counts != "" && self.height >= 328px + ry + 18px + 32px ? 18px : 0px);
         // Design renders ring Skip; the live dialog follows the keyboard.
         property <int> f: live ? dialog-focus : 1;
         background: #000000.with-alpha(0.6);
@@ -3130,7 +3143,7 @@ export component AppWindow inherits Window {
             // 480 wide, or 16 clear of each window edge; the two cards
             // share what is left, and the buttons stay right-aligned.
             width: min(480px, parent.width - 32px);
-            height: 328px;
+            height: 328px + cy;
             x: (parent.width - self.width) / 2;
             y: max(0px, (parent.height - self.height) / 2);
             property <length> card-w: (self.width - 48px) / 2;
@@ -3150,9 +3163,29 @@ export component AppWindow inherits Window {
                 overflow: elide;
                 vertical-alignment: center;
             }
+            if ry > 0: Text {
+                text: conflict-rel;
+                x: 20px;
+                y: 38px;
+                width: parent.width - 40px;
+                height: 16px;
+                font-size: 11px;
+                color: muted;
+                overflow: elide;
+            }
+            if cy > ry: Text {
+                text: conflict-counts;
+                x: 16px;
+                y: 202px + ry;
+                width: parent.width - 32px;
+                height: 16px;
+                font-size: 11px;
+                color: muted;
+                overflow: elide;
+            }
             Rectangle {
                 x: 16px;
-                y: 48px;
+                y: 48px + ry;
                 width: card-w;
                 height: 146px;
                 border-radius: 6px;
@@ -3179,7 +3212,7 @@ export component AppWindow inherits Window {
             }
             Rectangle {
                 x: 32px + card-w;
-                y: 48px;
+                y: 48px + ry;
                 width: card-w;
                 height: 146px;
                 border-radius: 6px;
@@ -3201,13 +3234,13 @@ export component AppWindow inherits Window {
                 if conflict-incoming-badge2 != "": Text { text: conflict-incoming-badge2; x: 64px; y: 94px; width: 52px; height: 14px; font-size: 9px; font-weight: 700; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
                 Text { text: conflict-incoming-size; x: 80px; y: 28px; width: parent.width - 88px; height: 16px; font-size: 11px; color: muted; overflow: elide; }
                 Text { text: conflict-incoming-date; x: 80px; y: 46px; width: parent.width - 88px; height: 16px; font-size: 11px; color: muted; overflow: elide; }
-                Text { text: conflict-kind; x: 80px; y: 64px; width: parent.width - 88px; height: 16px; font-size: 11px; color: muted; overflow: elide; }
+                Text { text: conflict-incoming-kind; x: 80px; y: 64px; width: parent.width - 88px; height: 16px; font-size: 11px; color: muted; overflow: elide; }
                 Text { text: "Incoming"; x: 8px; y: 116px; width: parent.width - 16px; height: 16px; font-size: 11px; color: muted; }
             }
             Text {
                 text: conflict-hint;
                 x: 16px;
-                y: 202px;
+                y: 202px + cy;
                 width: parent.width - 32px;
                 height: 16px;
                 font-size: 11px;
@@ -3219,7 +3252,7 @@ export component AppWindow inherits Window {
             Text {
                 text: conflict-note;
                 x: 16px;
-                y: 220px;
+                y: 220px + cy;
                 width: parent.width - 32px;
                 height: 16px;
                 font-size: 11px;
@@ -3228,7 +3261,7 @@ export component AppWindow inherits Window {
             }
             Rectangle {
                 x: 16px;
-                y: 246px;
+                y: 246px + cy;
                 width: 14px;
                 height: 14px;
                 border-radius: 2px;
@@ -3239,7 +3272,7 @@ export component AppWindow inherits Window {
             if apply: Text {
                 text: "󰄬";
                 x: 16px;
-                y: 244px;
+                y: 244px + cy;
                 width: 14px;
                 height: 16px;
                 font-size: 12px;
@@ -3249,7 +3282,7 @@ export component AppWindow inherits Window {
             Text {
                 text: conflict-apply-label;
                 x: 36px;
-                y: 244px;
+                y: 244px + cy;
                 width: min(330px, parent.width - 52px);
                 height: 18px;
                 font-size: 12px;
@@ -3257,10 +3290,10 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
                 overflow: elide;
             }
-            TouchArea { x: 12px; y: 240px; width: min(248px, parent.width - 24px); height: 26px; clicked => { root.dialog-button(4); } }
+            TouchArea { x: 12px; y: 240px + cy; width: min(248px, parent.width - 24px); height: 26px; clicked => { root.dialog-button(4); } }
             if live: Rectangle {
                 x: 16px;
-                y: 280px;
+                y: 280px + cy;
                 width: 88px;
                 height: 32px;
                 border-radius: 6px;
@@ -3271,7 +3304,7 @@ export component AppWindow inherits Window {
             }
             Rectangle {
                 x: parent.width - 16px - 96px - 8px - 88px - 8px - 88px;
-                y: 280px;
+                y: 280px + cy;
                 width: 88px;
                 height: 32px;
                 border-radius: 6px;
@@ -3282,7 +3315,7 @@ export component AppWindow inherits Window {
             }
             Rectangle {
                 x: parent.width - 16px - 96px - 8px - 88px;
-                y: 280px;
+                y: 280px + cy;
                 width: 88px;
                 height: 32px;
                 border-radius: 6px;
@@ -3293,16 +3326,17 @@ export component AppWindow inherits Window {
             }
             Rectangle {
                 x: parent.width - 16px - 96px;
-                y: 280px;
+                y: 280px + cy;
                 width: 96px;
                 height: 32px;
                 border-radius: 6px;
                 // Primary: accent, or warning when the target is newer.
                 background: conflict-replace-warn ? warning : accent;
+                opacity: conflict-replace-enabled ? 1 : 0.42;
                 border-width: f == 3 ? 2px : 0px;
                 border-color: text;
                 Text { text: conflict-replace-label; font-size: 12px; color: conflict-replace-warn ? on-warning : on-accent; horizontal-alignment: center; vertical-alignment: center; }
-                TouchArea { clicked => { root.dialog-button(3); } }
+                TouchArea { enabled: conflict-replace-enabled; clicked => { root.dialog-button(3); } }
             }
         }
     }
