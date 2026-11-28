@@ -140,6 +140,14 @@ pub fn scripted(view: &str) -> bool {
             | "devices-luks-unlocked-row"
             | "devices-luks-truecrypt-wrong"
             | "devices-luks-bitlocker-wrong"
+            | "merge-dialog"
+            | "merge-nested-file"
+            | "merge-fallback"
+            | "merge-mixed"
+            | "merge-self"
+            | "merge-keep-both-dotted"
+            | "merge-done"
+            | "merge-refused"
     )
 }
 
@@ -1474,12 +1482,312 @@ fn paint_in(
         {
             file_scene(&ui, v, size)?
         }
+        v if v.starts_with("merge-") => merge_scene(&ui, v, root, home)?,
         v if v.starts_with("devices-") => device_scene(&ui, v, root, home, &fake)?,
         v if v.starts_with("phones-") => phone_scene(&ui, v, root, home, &fake)?,
         _ => {}
     }
     scroll_parked_stack(&ui, view);
     snapshot(&ui, size, out)
+}
+
+/// Seed a folder that clashes with Pictures/raw-exports for the merge
+/// scenes. Downloads/raw-exports holds 12 files Pictures lacks and four
+/// clashes: two .dng files, the 2026 folder, and IMG_0412.jpg inside it.
+fn seed_merge(root: &Path, home: &Path) -> Result<()> {
+    let put = |rel: &str, bytes: usize| -> Result<PathBuf> {
+        let at = home.join(rel);
+        std::fs::create_dir_all(at.parent().unwrap()).map_err(|e| Error::io(&at, e))?;
+        std::fs::write(&at, vec![b'x'; bytes]).map_err(|e| Error::io(&at, e))?;
+        Ok(at)
+    };
+    for n in 12..=14 {
+        put(&format!("Pictures/raw-exports/dune-sunset-04{n}.dng"), 900)?;
+    }
+    put("Pictures/raw-exports/2026/IMG_0412.jpg", 6_200)?;
+    // A folder named like a file Pictures has, for the mixed dialog.
+    put("Downloads/palette.toml/swatch", 8)?;
+    // And a folder in the subfolder the self-merge scene pastes into.
+    put("Pictures/raw-exports/2026/raw-exports/keep", 8)?;
+    put("Downloads/raw-exports/dune-sunset-0412.dng", 900)?;
+    put("Downloads/raw-exports/dune-sunset-0413.dng", 900)?;
+    for n in 1..=11 {
+        put(&format!("Downloads/raw-exports/IMG_{n:04}.CR3"), 1_200)?;
+    }
+    put("Downloads/raw-exports/2026/IMG_0412.jpg", 4_100)?;
+    put("Downloads/raw-exports/2026/IMG_0415.jpg", 4_100)?;
+    crate::fixture::freeze_times(root, FIXTURE_MTIME)?;
+    // What comes in is a day newer than what is there.
+    let newer =
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs((FIXTURE_MTIME + 86_400) as u64);
+    for rel in [
+        "Downloads/raw-exports",
+        "Downloads/raw-exports/2026/IMG_0412.jpg",
+        "Downloads/raw-exports/dune-sunset-0412.dng",
+    ] {
+        let at = home.join(rel);
+        std::fs::File::open(&at)
+            .and_then(|f| f.set_modified(newer))
+            .map_err(|e| Error::io(&at, e))?;
+    }
+    Ok(())
+}
+
+/// Folder merge: the dialog for a real clash (the prompt comes from the
+/// job's own walk of the fixture), and real pastes for the toasts.
+fn merge_scene(ui: &AppWindow, view: &str, root: &Path, home: &Path) -> Result<()> {
+    use crate::fsops::{Conflict, ConflictChoice, ConflictKind};
+    use crate::ops::{Job, JobKind};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let check = |what: &str, got: String, want: &str| {
+        if got == want {
+            Ok(())
+        } else {
+            Err(Error::Message(format!("{what}: {got:?}, want {want:?}")))
+        }
+    };
+    seed_merge(root, home)?;
+    let pictures = home.join("Pictures");
+    let downloads = home.join("Downloads");
+    let env = crate::ops::Env::for_home(home);
+    let raw = || vec![std::ffi::OsString::from("raw-exports")];
+    // Walk the job as a paste would and keep the first prompt `want`
+    // picks; every other clash is skipped and the walk is cancelled at
+    // the one kept, so nothing changes on disk.
+    let capture = |job: &Job,
+                   want: &dyn Fn(&crate::fsops::ConflictPrompt) -> bool|
+     -> Result<crate::fsops::ConflictPrompt> {
+        let found = RefCell::new(None);
+        let _ = crate::ops::run_asking(
+            job,
+            &env,
+            &crate::fsops::Cancel::new(),
+            &mut |_| {},
+            &mut |p| {
+                if want(p) {
+                    *found.borrow_mut() = Some(p.clone());
+                    return Err(Error::Cancelled);
+                }
+                Ok(ConflictChoice {
+                    action: if p.kind == ConflictKind::FolderFolder {
+                        Conflict::Replace
+                    } else {
+                        Conflict::Skip
+                    },
+                    apply_all: false,
+                })
+            },
+        );
+        found
+            .into_inner()
+            .ok_or_else(|| Error::Message(format!("{view}: no clash to show")))
+    };
+    let copy_in = |from: &Path, to: &Path| Job::new(JobKind::Copy, from, raw(), to);
+    let show = |prompt: crate::fsops::ConflictPrompt, dest: &str| {
+        app::show_conflict(app::ConflictAsk {
+            prompt,
+            dest: dest.into(),
+        });
+    };
+    match view {
+        "merge-dialog" | "merge-fallback" => {
+            if view == "merge-fallback" {
+                // Counting ran over its 200ms.
+                crate::fsops::set_scan_budget(std::time::Duration::ZERO);
+            }
+            let p = capture(&copy_in(&downloads, &pictures), &|p| {
+                p.kind == ConflictKind::FolderFolder
+            });
+            crate::fsops::set_scan_budget(crate::fsops::SCAN_LIMIT);
+            show(p?, "Pictures");
+            check(
+                "title",
+                ui.get_conflict_title().to_string(),
+                "Pictures already has a folder “raw-exports”",
+            )?;
+            let (counts, apply) = if view == "merge-dialog" {
+                (
+                    "Merge adds 12 items and asks about 4 that clash",
+                    "Apply to all 2 folder conflicts",
+                )
+            } else {
+                (
+                    "Merge adds the items that aren't already there",
+                    "Apply to all folder conflicts",
+                )
+            };
+            check("counts", ui.get_conflict_counts().to_string(), counts)?;
+            check("apply", ui.get_conflict_apply_label().to_string(), apply)?;
+            check(
+                "button",
+                ui.get_conflict_replace_label().to_string(),
+                "Merge",
+            )?;
+            if !ui.get_conflict_replace_enabled() || ui.get_conflict_replace_warn() {
+                return Err(Error::Message("Merge is the accent primary".into()));
+            }
+        }
+        "merge-nested-file" => {
+            let p = capture(&copy_in(&downloads, &pictures), &|p| {
+                p.kind == ConflictKind::FileFile && p.name == "IMG_0412.jpg"
+            })?;
+            show(p, "Pictures");
+            check(
+                "title",
+                ui.get_conflict_title().to_string(),
+                "2026 already has “IMG_0412.jpg”",
+            )?;
+            check(
+                "path",
+                ui.get_conflict_rel().to_string(),
+                "raw-exports/2026/IMG_0412.jpg",
+            )?;
+            check(
+                "apply",
+                ui.get_conflict_apply_label().to_string(),
+                "Apply to all 3 file conflicts",
+            )?;
+        }
+        "merge-mixed" => {
+            let job = Job::new(
+                JobKind::Copy,
+                &downloads,
+                vec![std::ffi::OsString::from("palette.toml")],
+                &pictures,
+            );
+            let p = capture(&job, &|p| p.mixed())?;
+            show(p, "Pictures");
+            check(
+                "counts",
+                ui.get_conflict_counts().to_string(),
+                "A file and a folder can't replace each other",
+            )?;
+            if ui.get_conflict_replace_enabled() {
+                return Err(Error::Message(
+                    "Replace is dimmed for a file and a folder".into(),
+                ));
+            }
+        }
+        // Pasting a folder back where it came from: no dialog, a copy
+        // beside it called "raw-exports (2)".
+        "merge-self" => {
+            select_row(ui, "raw-exports");
+            ui.invoke_key("c".into(), true, false, false);
+            app::script_conflicts(Box::new(|_, p| {
+                Err(Error::Message(format!("asked about {}", p.name)))
+            }));
+            ui.invoke_key("v".into(), true, false, false);
+            app::land_reads();
+            check("toast", ui.get_toast_text().to_string(), "Copied 1 item")?;
+            let copy = pictures.join("raw-exports (2)");
+            for n in [
+                "dune-sunset-0412.dng",
+                "2026/IMG_0412.jpg",
+                "2026/raw-exports/keep",
+            ] {
+                if !copy.join(n).is_file() || !pictures.join("raw-exports").join(n).is_file() {
+                    return Err(Error::Message(format!("{n} is not on both sides")));
+                }
+            }
+        }
+        // A folder with a dot in its name: Keep both appends the number,
+        // "v1.2 (2)", the way the copy will be named.
+        "merge-keep-both-dotted" => {
+            for rel in ["Downloads/v1.2/notes.txt", "Pictures/v1.2/notes.txt"] {
+                let at = home.join(rel);
+                std::fs::create_dir_all(at.parent().unwrap()).map_err(|e| Error::io(&at, e))?;
+                std::fs::write(&at, b"notes").map_err(|e| Error::io(&at, e))?;
+            }
+            crate::fixture::freeze_times(root, FIXTURE_MTIME)?;
+            let job = Job::new(
+                JobKind::Copy,
+                &downloads,
+                vec![std::ffi::OsString::from("v1.2")],
+                &pictures,
+            );
+            let p = capture(&job, &|p| p.kind == ConflictKind::FolderFolder)?;
+            show(p, "Pictures");
+            check(
+                "title",
+                ui.get_conflict_title().to_string(),
+                "Pictures already has a folder “v1.2”",
+            )?;
+            check(
+                "keep both",
+                ui.get_conflict_hint().to_string(),
+                "Keep both saves it as v1.2 (2)",
+            )?;
+        }
+        // A real copy and paste, merging, replacing one file and
+        // skipping the rest.
+        "merge-done" => {
+            app::go(downloads.clone());
+            app::land_reads();
+            select_row(ui, "raw-exports");
+            ui.invoke_key("c".into(), true, false, false);
+            app::go(pictures.clone());
+            app::land_reads();
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let log = asked.clone();
+            app::script_conflicts(Box::new(move |_, p| {
+                log.borrow_mut().push((p.name.clone(), p.kind));
+                Ok(ConflictChoice {
+                    action: match (p.kind, p.name.as_str()) {
+                        (ConflictKind::FolderFolder, _) | (_, "dune-sunset-0412.dng") => {
+                            Conflict::Replace
+                        }
+                        _ => Conflict::Skip,
+                    },
+                    apply_all: false,
+                })
+            }));
+            ui.invoke_key("v".into(), true, false, false);
+            app::land_reads();
+            check(
+                "toast",
+                ui.get_toast_text().to_string(),
+                "Merged raw-exports: 12 added, 1 replaced, 2 skipped",
+            )?;
+            let merged = pictures.join("raw-exports");
+            for n in ["IMG_0001.CR3", "IMG_0011.CR3", "2026/IMG_0415.jpg"] {
+                if !merged.join(n).is_file() {
+                    return Err(Error::Message(format!("{n} didn't land")));
+                }
+            }
+            for n in ["dune-sunset-0414.dng", "2026/raw-exports/keep"] {
+                if !merged.join(n).is_file() {
+                    return Err(Error::Message(format!("{n} was deleted by the merge")));
+                }
+            }
+            if asked.borrow().len() != 5 {
+                return Err(Error::Message(format!("asked {:?}", asked.borrow())));
+            }
+        }
+        // Paste raw-exports into its own subfolder, where a folder of the
+        // same name sits: refused before anything is copied.
+        "merge-refused" => {
+            select_row(ui, "raw-exports");
+            ui.invoke_key("c".into(), true, false, false);
+            app::go(pictures.join("raw-exports/2026"));
+            app::land_reads();
+            ui.invoke_key("v".into(), true, false, false);
+            app::land_reads();
+            check(
+                "toast",
+                ui.get_toast_text().to_string(),
+                "Can't merge raw-exports into itself",
+            )?;
+            if pictures
+                .join("raw-exports/2026/raw-exports/dune-sunset-0412.dng")
+                .exists()
+            {
+                return Err(Error::Message("the refused merge copied something".into()));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// After layout, scroll an expanded parked list to the top or the end

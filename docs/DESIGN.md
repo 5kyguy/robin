@@ -264,10 +264,25 @@ All empty and error states are centred in the content area: glyph 64 `muted@60%`
 - Two compare cards side by side: a 64px thumbnail or glyph plus size, date, and type in `t-small`. The newer one gets a `accent` "Newer" chip and the larger one gets a "Larger" chip.
 - Buttons: [Skip] [Keep both] (auto-rename to `IMG_0412 (2).jpg`, previewed in muted below) [Replace] (primary, but `warning` fill when the target is newer).
 - Checkbox "Apply to all 14 conflicts" sits in the bottom-left.
-- Folder-vs-folder conflicts offer [Merge] instead of Replace.
 - A folder's size line shows its item count ("48 items"), as the list view does.
 - The muted line under the cards also says that a replaced file isn't restored on cancel. Cancel takes back only what the job added; a file a Replace or Merge overwrote keeps the new contents.
+
+#### Folder merge
+Pasting or dropping a folder onto a folder of the same name offers to merge it in: the contents are copied across, recursing into any subfolder that exists on both sides. Nothing in the destination is ever deleted, whatever the source lacks.
+- **Title** names the destination folder and the folder: `Pictures already has a folder "raw-exports"`.
+- **Buttons.** [Merge] replaces [Replace] and is the primary button, in `accent`. [Keep both] previews `raw-exports (2)` in `muted`. The number goes on the end of a folder's whole name (`v1.2 (2)`, not `v1 (2).2`), because folders have no extension; a file keeps its extension last (`IMG_0412 (2).jpg`). The preview and the real rename come from one function. [Skip] leaves the folder where it is.
+- **Counts line.** A `muted` line under the cards reads "Merge adds 12 items and asks about 4 that clash". The count is made before the dialog opens, on the job thread and never the UI thread. If it takes more than 200ms the line reads "Merge adds the items that aren't already there" instead, and the walk goes ahead without it. The same line says "Merge adds nothing: everything is already there" or "…and nothing clashes" when that is true.
+- **File clashes inside a merge** use the same dialog and the usual [Skip] [Keep both] [Replace]. The title names the folder that holds the clash, the immediate parent (`2026 already has "IMG_0412.jpg"`), and the file's path inside the merged folder (`raw-exports/2026/IMG_0412.jpg`) sits in `muted` under it. A clash straight inside the merged folder is titled by that folder. A subfolder that exists on both sides is a folder clash of its own and asks the same way.
+- **Apply to all** covers only the kind being asked, and names it with how many of that kind are still to come: "Apply to all 3 folder conflicts" or "Apply to all 4 file conflicts". A folder answer never answers a file clash, and the other way round. The count is also left to the 200ms budget; past it the label drops the number.
+- **A file and a folder with the same name** can't replace each other. The dialog offers only [Skip] and [Keep both] (the Replace button stays, disabled), and the muted line says "A file and a folder can't replace each other".
+- **Pasting back where it came from** (the folder's parent is the destination) opens no dialog: a copy called `raw-exports (2)` is made at once, as when a file is duplicated (files pasted in place do the same). The next one is `(3)`.
+- **Self-merge.** Dropping or pasting a folder onto itself, or into one of its own subfolders that already holds a folder of that name, is refused before anything is copied, with the usual refusal toast: "Can't merge raw-exports into itself".
+- **Done toast.** "Merged raw-exports: 12 added, 3 replaced, 1 skipped", leaving out any count that is zero. Several folders add up under "Merged 2 folders: …".
+- **Order.** Items are walked by name, so the questions always come in the same order.
+- **Moves** (cut and paste, or a move by drag) copy the contents in, then take each source item away only once it has landed, and each source folder only once it is empty. Anything skipped or kept apart stays in the source, so a skipped move leaves the folder behind with just those items in it.
+- **Cancel** stops after the file in hand and takes back only what this job added, so both sides are as they were except for files a Replace overwrote (see the line under the cards). No partial file is left. Eject stays blocked while the merge runs, and the 4GB FAT32 and free-space checks apply to the merge as they do to a copy. On a phone or gvfs folder a replaced file is written to a temporary name and renamed over the old one, never deleted first.
 - An error that stops a merge partway shows a `warning` toast, "Merged 31 of 48 items into raw-exports before an error". Details lists the error, each item that wasn't merged, and anything the cleanup couldn't remove.
+- **Small windows.** The path line and the counts line each add 18px to the dialog, and each is dropped when the dialog would no longer fit with the 16px margin; at 480×360 both go and the title alone names the clash.
 
 ### Toasts
 - Bottom-centre, 16 above the status bar, or 16 above the progress strip while it shows, so no toast ever covers a job's progress or its Cancel. This holds for the sticky stack, which sits 16 above the status bar or the progress strip; a timed toast sits 8px above that stack. Width auto, from 280 to 520. Height 40, radius `r-lg`, fill `panel_float`, 1px `hairline`.
@@ -385,7 +400,7 @@ Things that never animate: scrolling content, list sorting (it cuts), and typing
 15. confirm-trash (neutral) and confirm-trash-no-trash-on-drive
 16. confirm-delete-permanent (danger)
 17. progress-strip with 1 job, 3 jobs, and error
-18. conflict-dialog (file vs file and folder merge)
+18. conflict-dialog (file vs file and folder merge); folder merge frames: merge-dialog, merge-nested-file, merge-fallback, merge-mixed, merge-self (the in-place duplicate, no dialog), merge-keep-both-dotted, merge-done, merge-refused, each at 1280×800 and 480 wide, plus merge-dialog at 480×360
 19. toasts with 3 stacked
 20. drop-target valid and invalid
 21. context-menu file and background: menu-file, menu-file-edge (flipped up and left in the bottom-right corner), menu-file-greyed (two selected, Rename's tooltip), menu-file-phone, menu-bg (mocks); context-menu, context-menu-edge, context-menu-multi, phones-rename-refused (Rename greyed with the phone's reason), devices-menu-read-only (real scenes)
