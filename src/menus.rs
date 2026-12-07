@@ -212,67 +212,272 @@ pub fn file_menu() -> Vec<MenuItem> {
         .collect()
 }
 
-/// The background menu: New folder · New file › · Paste · Select all ·
-/// View › · Sort by › · Show hidden · Open terminal here · Properties.
-pub fn background_menu() -> Vec<MenuItem> {
-    vec![
-        item("󰉗", "New folder", "Ctrl+Shift+N"),
-        sub("󰝒", "New file", "Ctrl+Alt+N"),
-        item("󰆒", "Paste", "Ctrl+V"),
-        item("󰒆", "Select all", "Ctrl+A"),
-        sub("󰕰", "View", ""),
-        sub("󰒺", "Sort by", ""),
-        item("󰈈", "Show hidden", "Ctrl+H"),
-        item("󰆍", "Open terminal here", ""),
-        item("󰋽", "Properties", ""),
-    ]
+/// What a line of the background menu (empty space in a folder) does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BgAct {
+    NewFolder,
+    NewEmpty,
+    NewMarkdown,
+    /// A file in `~/Templates`, by name.
+    NewTemplate(std::ffi::OsString),
+    SelectAll,
+    Paste,
+    /// List (`false`) or Grid (`true`).
+    View(bool),
+    SortKey(crate::model::SortKey),
+    SortDir(crate::model::SortDir),
+    FoldersFirst,
+    ShowHidden,
+    OpenTerminal,
+    CopyPath,
+    Properties,
 }
 
-/// The background menu's lines and submenus as DESIGN §7 lays them out,
-/// with Sort by's current choices ticked: what the keyboard frames draw
-/// to show a submenu. The live menu is built on the same component and
-/// focus model, from its own state.
-pub fn background_preview(compact: bool) -> (Vec<MenuItem>, Vec<Vec<MenuItem>>) {
-    let tick = |on: bool| if on { "󰄬" } else { "" };
-    let mut items = vec![
-        item("󰉗", "New folder", "Ctrl+Shift+N"),
-        sub("󰝒", "New file", ""),
-        sep(),
-        item("󰆒", "Paste", "Ctrl+V"),
-        item("󰒆", "Select all", "Ctrl+A"),
-        sep(),
-        sub("󰕰", "View", ""),
-        sub("󰒺", "Sort by", ""),
-        item(tick(false), "Show hidden", "Ctrl+H"),
-        sep(),
-        item("󰆍", "Open terminal here", ""),
-        item("󰌷", "Copy path", ""),
-        item("󰋽", "Properties", ""),
-    ];
-    let mut sort = vec![
-        item(tick(true), "Name", ""),
-        item(tick(false), "Size", ""),
-        item(tick(false), "Type", ""),
-        item(tick(false), "Modified", ""),
-        sep(),
-        item(tick(true), "Ascending", ""),
-        item(tick(false), "Descending", ""),
-        sep(),
-        item(tick(true), "Folders first", ""),
-    ];
-    stack(&mut items, compact);
-    stack(&mut sort, compact);
-    let subs = items
+/// What the background menu needs to know about the open folder to tick
+/// the current choices and grey out what can't be done there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BgCtx {
+    /// Something is cut or copied.
+    pub can_paste: bool,
+    /// The open folder is the Trash.
+    pub in_trash: bool,
+    /// Why nothing can be added here (a read-only drive, a folder with no
+    /// write permission, a phone's top folder).
+    pub write: Option<String>,
+    pub grid: bool,
+    pub sort: (crate::model::SortKey, crate::model::SortDir),
+    pub folders_first: bool,
+    pub show_hidden: bool,
+    /// `$TERMINAL` or `xdg-terminal-exec` is there to start.
+    pub terminal: bool,
+    /// The files in `~/Templates`, by name.
+    pub templates: Vec<std::ffi::OsString>,
+}
+
+impl Default for BgCtx {
+    fn default() -> Self {
+        BgCtx {
+            can_paste: true,
+            in_trash: false,
+            write: None,
+            grid: false,
+            sort: (crate::model::SortKey::Name, crate::model::SortDir::Asc),
+            folders_first: true,
+            show_hidden: false,
+            terminal: true,
+            templates: Vec::new(),
+        }
+    }
+}
+
+/// One line of a menu with submenus: how it draws, what it does, and the
+/// lines of the submenu it opens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BgNode {
+    pub item: MenuItem,
+    pub act: Option<BgAct>,
+    pub kids: Vec<BgNode>,
+}
+
+impl BgNode {
+    fn leaf(item: MenuItem, act: BgAct) -> Self {
+        BgNode {
+            item,
+            act: Some(act),
+            kids: Vec::new(),
+        }
+    }
+
+    fn parent(item: MenuItem, kids: Vec<BgNode>) -> Self {
+        BgNode {
+            item,
+            act: None,
+            kids,
+        }
+    }
+
+    fn rule() -> Self {
+        BgNode {
+            item: sep(),
+            act: None,
+            kids: Vec::new(),
+        }
+    }
+
+    /// Greyed, with the reason as its tooltip.
+    fn off(mut self, why: Option<&str>) -> Self {
+        if let Some(why) = why {
+            self.item.off = true;
+            self.item.tip = why.into();
+        }
+        self
+    }
+}
+
+pub const NO_TERMINAL: &str = "No terminal found";
+const TRASH_NO_ADD: &str = "Can't add items to the Trash";
+const NO_TEMPLATES: &str = "No templates in ~/Templates";
+/// The check mark in a line's glyph slot: the current choice (nf-md-check,
+/// U+F012C).
+pub const TICK: &str = "\u{f012c}";
+
+/// The background menu (DESIGN §7), in the item menu's style: New folder ·
+/// New file › (Empty file, Text .md, From template ›) · ─ · Paste · Select
+/// all · ─ · View › · Sort by › · Show hidden · ─ · Open terminal here ·
+/// Copy path · Properties. The current choices carry a check mark; lines
+/// the folder can't do are greyed with a reason. Every level's lines have
+/// their `top` set.
+pub fn background_menu_for(ctx: &BgCtx, compact: bool) -> Vec<BgNode> {
+    let tick = |on: bool| if on { TICK } else { "" };
+    let add: Option<&str> = if ctx.in_trash {
+        Some(TRASH_NO_ADD)
+    } else {
+        ctx.write.as_deref()
+    };
+    let paste = add.or(if ctx.can_paste {
+        None
+    } else {
+        Some(NOTHING_TO_PASTE)
+    });
+    let templates: Vec<BgNode> = ctx
+        .templates
         .iter()
-        .map(|it| {
-            if it.label == "Sort by" {
-                sort.clone()
-            } else {
-                Vec::new()
-            }
+        .map(|name| {
+            BgNode::leaf(
+                item("󰈙", &name.to_string_lossy(), ""),
+                BgAct::NewTemplate(name.clone()),
+            )
         })
         .collect();
-    (items, subs)
+    let from_template =
+        BgNode::parent(sub("󰈙", "From template", ""), templates).off(if ctx.templates.is_empty() {
+            Some(NO_TEMPLATES)
+        } else {
+            None
+        });
+    let new_file = BgNode::parent(
+        sub("󰝒", "New file", ""),
+        vec![
+            BgNode::leaf(item("󰈔", "Empty file", ""), BgAct::NewEmpty),
+            BgNode::leaf(item("󰍔", "Text .md", ""), BgAct::NewMarkdown),
+            from_template,
+        ],
+    )
+    .off(add);
+    use crate::model::{SortDir, SortKey};
+    let (key, dir) = ctx.sort;
+    let sort_key =
+        |label: &str, k: SortKey| BgNode::leaf(item(tick(key == k), label, ""), BgAct::SortKey(k));
+    let mut nodes = vec![
+        BgNode::leaf(item("󰉗", "New folder", "Ctrl+Shift+N"), BgAct::NewFolder).off(add),
+        new_file,
+        BgNode::rule(),
+        BgNode::leaf(item("󰆒", "Paste", "Ctrl+V"), BgAct::Paste).off(paste),
+        BgNode::leaf(item("󰒆", "Select all", "Ctrl+A"), BgAct::SelectAll),
+        BgNode::rule(),
+        BgNode::parent(
+            sub("󰕰", "View", ""),
+            vec![
+                BgNode::leaf(item(tick(!ctx.grid), "List", ""), BgAct::View(false)),
+                BgNode::leaf(item(tick(ctx.grid), "Grid", ""), BgAct::View(true)),
+            ],
+        ),
+        BgNode::parent(
+            sub("󰒺", "Sort by", ""),
+            vec![
+                sort_key("Name", SortKey::Name),
+                sort_key("Size", SortKey::Size),
+                sort_key("Type", SortKey::Type),
+                sort_key("Modified", SortKey::Date),
+                BgNode::rule(),
+                BgNode::leaf(
+                    item(tick(dir == SortDir::Asc), "Ascending", ""),
+                    BgAct::SortDir(SortDir::Asc),
+                ),
+                BgNode::leaf(
+                    item(tick(dir == SortDir::Desc), "Descending", ""),
+                    BgAct::SortDir(SortDir::Desc),
+                ),
+                BgNode::rule(),
+                BgNode::leaf(
+                    item(tick(ctx.folders_first), "Folders first", ""),
+                    BgAct::FoldersFirst,
+                ),
+            ],
+        ),
+        BgNode::leaf(
+            item(tick(ctx.show_hidden), "Show hidden", "Ctrl+H"),
+            BgAct::ShowHidden,
+        ),
+        BgNode::rule(),
+        BgNode::leaf(item("󰆍", "Open terminal here", ""), BgAct::OpenTerminal).off(
+            if ctx.terminal {
+                None
+            } else {
+                Some(NO_TERMINAL)
+            },
+        ),
+        BgNode::leaf(item("󰌷", "Copy path", ""), BgAct::CopyPath),
+        BgNode::leaf(item("󰋽", "Properties", ""), BgAct::Properties),
+    ];
+    stack_nodes(&mut nodes, compact);
+    nodes
+}
+
+/// Set `top` on every level of `nodes`.
+fn stack_nodes(nodes: &mut [BgNode], compact: bool) {
+    let line_h = if compact { 24.0 } else { 28.0 };
+    let mut top = 0.0;
+    for n in nodes.iter_mut() {
+        n.item.top = top;
+        top += if n.item.sep { 9.0 } else { line_h };
+        stack_nodes(&mut n.kids, compact);
+    }
+}
+
+/// The lines of one level, as the window draws them.
+pub fn bg_items(nodes: &[BgNode]) -> Vec<MenuItem> {
+    nodes.iter().map(|n| n.item.clone()).collect()
+}
+
+/// The lines as the focus model reads them. A greyed submenu line takes no
+/// focus and can't be opened.
+pub fn bg_focus(nodes: &[BgNode]) -> Vec<crate::focus::Node> {
+    use crate::focus::Node;
+    nodes
+        .iter()
+        .map(|n| {
+            if n.item.sep {
+                Node::sep()
+            } else if n.kids.is_empty() {
+                Node::line(n.item.label.as_str(), !n.item.off)
+            } else {
+                let mut node = Node::sub(n.item.label.as_str(), bg_focus(&n.kids));
+                node.slot.enabled = !n.item.off;
+                node
+            }
+        })
+        .collect()
+}
+
+/// The line at `path` (the chosen line at each level, top first).
+pub fn bg_find<'a>(nodes: &'a [BgNode], path: &[usize]) -> Option<&'a BgNode> {
+    let (first, rest) = path.split_first()?;
+    let node = nodes.get(*first)?;
+    if rest.is_empty() {
+        Some(node)
+    } else {
+        bg_find(&node.kids, rest)
+    }
+}
+
+/// The lines of the menu opened along `path` (an empty path is the top
+/// menu): what a submenu at that depth shows.
+pub fn bg_level<'a>(nodes: &'a [BgNode], path: &[usize]) -> &'a [BgNode] {
+    match path.split_first() {
+        None => nodes,
+        Some((i, rest)) => nodes.get(*i).map_or(&[], |n| bg_level(&n.kids, rest)),
+    }
 }
 
 /// One overlay column: a header and (keys, what they do) lines.
@@ -531,13 +736,150 @@ mod tests {
         assert!(line(&menu, FileAct::Paste).off && line(&menu, FileAct::Cut).off);
     }
 
+    fn bg(ctx: &BgCtx) -> Vec<BgNode> {
+        background_menu_for(ctx, false)
+    }
+
+    fn names(nodes: &[BgNode]) -> Vec<String> {
+        labels(&bg_items(nodes))
+    }
+
+    fn at<'a>(nodes: &'a [BgNode], label: &str) -> &'a BgNode {
+        nodes
+            .iter()
+            .find(|n| n.item.label == label)
+            .unwrap_or_else(|| panic!("no line {label}"))
+    }
+
     #[test]
     fn the_background_menu_follows_the_spec() {
+        let m = bg(&BgCtx {
+            templates: vec!["Letter.odt".into()],
+            ..BgCtx::default()
+        });
         assert_eq!(
-            labels(&background_menu()).join(" · "),
-            "New folder · New file › · Paste · Select all · View › · Sort by › · \
-             Show hidden · Open terminal here · Properties"
+            names(&m).join(" · "),
+            "New folder · New file › · ─ · Paste · Select all · ─ · View › · Sort by › · \
+             Show hidden · ─ · Open terminal here · Copy path · Properties"
         );
+        assert_eq!(at(&m, "New folder").item.shortcut, "Ctrl+Shift+N");
+        assert_eq!(at(&m, "Paste").item.shortcut, "Ctrl+V");
+        assert_eq!(at(&m, "Select all").item.shortcut, "Ctrl+A");
+        assert_eq!(at(&m, "Show hidden").item.shortcut, "Ctrl+H");
+        let new_file = at(&m, "New file");
+        assert_eq!(
+            names(&new_file.kids).join(" · "),
+            "Empty file · Text .md · From template ›"
+        );
+        assert_eq!(
+            names(&at(&new_file.kids, "From template").kids),
+            ["Letter.odt"]
+        );
+        assert_eq!(names(&at(&m, "View").kids), ["List", "Grid"]);
+        assert_eq!(
+            names(&at(&m, "Sort by").kids).join(" · "),
+            "Name · Size · Type · Modified · ─ · Ascending · Descending · ─ · Folders first"
+        );
+    }
+
+    #[test]
+    fn the_current_choices_carry_the_check_glyph_in_the_glyph_slot() {
+        use crate::model::{SortDir, SortKey};
+        assert_eq!(TICK, "\u{f012c}");
+        let ticked = |nodes: &[BgNode]| -> Vec<String> {
+            nodes
+                .iter()
+                .filter(|n| n.item.glyph == TICK)
+                .map(|n| n.item.label.to_string())
+                .collect()
+        };
+        let m = bg(&BgCtx::default());
+        assert_eq!(ticked(&at(&m, "View").kids), ["List"]);
+        assert_eq!(
+            ticked(&at(&m, "Sort by").kids),
+            ["Name", "Ascending", "Folders first"]
+        );
+        assert!(ticked(&m).is_empty(), "Show hidden is off");
+        let m = bg(&BgCtx {
+            grid: true,
+            sort: (SortKey::Date, SortDir::Desc),
+            folders_first: false,
+            show_hidden: true,
+            ..BgCtx::default()
+        });
+        assert_eq!(ticked(&at(&m, "View").kids), ["Grid"]);
+        assert_eq!(ticked(&at(&m, "Sort by").kids), ["Modified", "Descending"]);
+        assert_eq!(ticked(&m), ["Show hidden"]);
+    }
+
+    #[test]
+    fn paste_is_greyed_with_nothing_to_paste_and_its_reason_is_the_item_menus() {
+        let m = bg(&BgCtx {
+            can_paste: false,
+            ..BgCtx::default()
+        });
+        let paste = at(&m, "Paste");
+        assert!(paste.item.off);
+        assert_eq!(paste.item.tip, NOTHING_TO_PASTE);
+        let m = bg(&BgCtx::default());
+        assert!(!at(&m, "Paste").item.off);
+    }
+
+    #[test]
+    fn a_read_only_folder_greys_new_and_paste_with_its_reason() {
+        let m = bg(&BgCtx {
+            write: Some("SANDISK is read-only".into()),
+            ..BgCtx::default()
+        });
+        for label in ["New folder", "New file", "Paste"] {
+            let n = at(&m, label);
+            assert!(n.item.off, "{label}");
+            assert_eq!(n.item.tip, "SANDISK is read-only");
+        }
+        assert!(!at(&m, "Select all").item.off);
+        assert!(!at(&m, "Properties").item.off);
+        // The greyed submenu line can't take focus or open.
+        let nodes = bg_focus(&m);
+        assert!(!nodes[1].slot.enabled);
+    }
+
+    #[test]
+    fn in_the_trash_new_and_paste_say_nothing_can_be_added() {
+        let m = bg(&BgCtx {
+            in_trash: true,
+            write: Some("ignored".into()),
+            ..BgCtx::default()
+        });
+        for label in ["New folder", "New file", "Paste"] {
+            assert_eq!(at(&m, label).item.tip, "Can't add items to the Trash");
+        }
+    }
+
+    #[test]
+    fn no_terminal_greys_open_terminal_and_no_templates_greys_the_template_line() {
+        let m = bg(&BgCtx {
+            terminal: false,
+            ..BgCtx::default()
+        });
+        let t = at(&m, "Open terminal here");
+        assert!(t.item.off);
+        assert_eq!(t.item.tip, "No terminal found");
+        let new_file = at(&m, "New file");
+        let from = at(&new_file.kids, "From template");
+        assert!(from.item.off);
+        assert_eq!(from.item.tip, "No templates in ~/Templates");
+        assert!(!new_file.item.off);
+    }
+
+    #[test]
+    fn every_level_is_stacked_for_the_tooltip_and_scrolling() {
+        let m = bg(&BgCtx::default());
+        let tops: Vec<f32> = m.iter().map(|n| n.item.top).collect();
+        // 28 per line, 9 per separator.
+        assert_eq!(&tops[..4], &[0.0, 28.0, 56.0, 65.0]);
+        let sort = &at(&m, "Sort by").kids;
+        assert_eq!(sort[4].item.top, 4.0 * 28.0);
+        assert_eq!(sort[5].item.top, 4.0 * 28.0 + 9.0);
     }
 
     #[test]

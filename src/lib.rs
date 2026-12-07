@@ -31,6 +31,7 @@ pub mod shots;
 pub mod sidebar;
 pub mod slideshow;
 pub mod stats;
+pub mod terminal;
 pub mod theme;
 pub mod thumbs;
 pub mod toast;

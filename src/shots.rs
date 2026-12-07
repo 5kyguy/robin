@@ -97,6 +97,9 @@ pub fn known(view: &str) -> bool {
             | "menu-keyboard"
             | "menu-typeahead"
             | "menu-submenu-keyboard"
+            | "menu-background"
+            | "menu-background-sort"
+            | "menu-background-readonly"
             | "dialog-tab-unlock"
             | "dialog-tab-conflict"
             | "rename-inline"
@@ -120,7 +123,6 @@ pub fn known(view: &str) -> bool {
             | "toast-stack-expanded-bottom"
             | "toast-stack-short"
             | "toast-stack-wrap"
-            | "menu-bg"
             | "shortcuts-browser"
             | "reduce-motion"
             | "theme-black-list"
@@ -372,7 +374,6 @@ fn apply_scene(ui: &AppWindow, view: &str) {
         ))));
     }
     match view {
-        "menu-bg" => set_menu(ui, crate::menus::background_menu()),
         "shortcuts-browser" | "shortcuts-viewer" => {
             ui.set_key_sections(ModelRc::new(Rc::new(VecModel::from(
                 crate::menus::key_sections(view == "shortcuts-viewer", ""),
@@ -473,7 +474,6 @@ fn apply_scene(ui: &AppWindow, view: &str) {
             | "move-refused-unreadable"
             | "move-refused-unreadable-two"
             | "move-refused-many" => "move-refused",
-            "menu-bg" => "menu-bg",
             "device-menu" => "menu-device",
             "device-unlock"
             | "device-unlock-wrong"
@@ -1458,19 +1458,38 @@ fn file_menu_scene(ui: &AppWindow, view: &str, size: (u32, u32)) {
             menu(one, (280.0, 150.0), None);
             focus_on("Copy");
         }
-        // The background menu, Sort by › opened with → on its first line.
-        "menu-submenu-keyboard" => {
-            let (items, subs) = crate::menus::background_preview(false);
-            let line = items.iter().position(|m| m.label == "Sort by").unwrap_or(0);
-            ui.set_file_menu_items(ModelRc::new(Rc::new(VecModel::from(items))));
-            ui.set_menu_sub_items(ModelRc::new(Rc::new(VecModel::from(subs[line].clone()))));
-            ui.set_menu_sub_line(line as i32);
-            ui.set_menu_sub_focus(0);
-            ui.set_menu_focus(line as i32);
-            ui.set_menu_at_x(240.0);
-            ui.set_menu_at_y(130.0);
-            ui.set_menu_tip_line(-1);
-            ui.set_overlay("menu-file".into());
+        // The background menu, opened by right-clicking empty space: no
+        // line focused until the first arrow key.
+        "menu-background" => {
+            select(&[]);
+            bg_menu(
+                ui,
+                crate::menus::BgCtx::default(),
+                (520.0, 330.0),
+                &[],
+                None,
+            );
+        }
+        // Opened with the Menu key, ↓ to Sort by and → into it: the parent
+        // line stays lit and Name is focused.
+        "menu-background-sort" | "menu-submenu-keyboard" => {
+            select(&[]);
+            let ctx = crate::menus::BgCtx::default();
+            let line = crate::menus::background_menu_for(&ctx, false)
+                .iter()
+                .position(|n| n.item.label == "Sort by")
+                .unwrap_or(0);
+            bg_menu(ui, ctx, (240.0, 130.0), &[line, 0], None);
+        }
+        // SANDISK is read-only: New and Paste are greyed, New folder's
+        // reason pinned as a hover would show it.
+        "menu-background-readonly" => {
+            select(&[]);
+            let ctx = crate::menus::BgCtx {
+                write: Some("SANDISK is read-only".into()),
+                ..crate::menus::BgCtx::default()
+            };
+            bg_menu(ui, ctx, (520.0, 330.0), &[], Some("New folder"));
         }
         "menu-file-greyed" => {
             select(&[photo, "dune-sunset-0413.jpg"]);
@@ -1644,6 +1663,49 @@ fn file_menu_scene(ui: &AppWindow, view: &str, size: (u32, u32)) {
     }
 }
 
+/// The background menu open at `at`. `focus` is the focused line at each
+/// level, top first (a submenu opens for every level past the first), and
+/// `tip` the greyed line whose reason is pinned.
+fn bg_menu(
+    ui: &AppWindow,
+    ctx: crate::menus::BgCtx,
+    at: (f32, f32),
+    focus: &[usize],
+    tip: Option<&str>,
+) {
+    let model = |items| ModelRc::new(Rc::new(VecModel::from(items)));
+    let bg = crate::menus::background_menu_for(&ctx, false);
+    ui.set_file_menu_items(model(crate::menus::bg_items(&bg)));
+    ui.set_menu_focus(focus.first().map_or(-1, |&i| i as i32));
+    ui.set_menu_sub_line(-1);
+    ui.set_menu_sub_focus(-1);
+    ui.set_menu_sub2_line(-1);
+    ui.set_menu_sub2_focus(-1);
+    if focus.len() > 1 {
+        ui.set_menu_sub_items(model(crate::menus::bg_items(crate::menus::bg_level(
+            &bg,
+            &focus[..1],
+        ))));
+        ui.set_menu_sub_line(focus[0] as i32);
+        ui.set_menu_sub_focus(focus[1] as i32);
+    }
+    if focus.len() > 2 {
+        ui.set_menu_sub2_items(model(crate::menus::bg_items(crate::menus::bg_level(
+            &bg,
+            &focus[..2],
+        ))));
+        ui.set_menu_sub2_line(focus[1] as i32);
+        ui.set_menu_sub2_focus(focus[2] as i32);
+    }
+    ui.set_menu_tip_line(
+        tip.and_then(|t| bg.iter().position(|n| n.item.label == t))
+            .map_or(-1, |i| i as i32),
+    );
+    ui.set_menu_at_x(at.0);
+    ui.set_menu_at_y(at.1);
+    ui.set_overlay("menu-file".into());
+}
+
 /// Properties of a folder (or several), mid-count, done, or partial.
 fn folder_size_scene(ui: &AppWindow, view: &str) {
     let select = |names: &[&str]| {
@@ -1731,10 +1793,6 @@ fn folder_size_scene(ui: &AppWindow, view: &str) {
     // so these frames match the real ones (no keyboard focus yet).
     ui.set_dialog_focus(-1);
     ui.set_overlay("properties".into());
-}
-
-fn set_menu(ui: &AppWindow, items: Vec<crate::MenuItem>) {
-    ui.set_menu_items(ModelRc::new(Rc::new(VecModel::from(items))));
 }
 
 /// The views of the wired file operations: cut rows, a drag over a folder,

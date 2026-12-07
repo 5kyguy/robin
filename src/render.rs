@@ -170,7 +170,15 @@ pub fn scripted(view: &str) -> bool {
             | "menu-submenu-keyboard"
             | "dialog-tab-unlock"
             | "dialog-tab-conflict"
+            | "menu-background"
+            | "menu-background-sort"
+            | "menu-background-readonly"
     )
+}
+
+/// Whether a scene plugs the fake SANDISK in.
+fn plugs_stick(view: &str) -> bool {
+    view.starts_with("devices-") || matches!(view, "dialog-tab-unlock" | "menu-background-readonly")
 }
 
 /// The fake stick the `devices-*` scenes plug in: the fixture's SANDISK,
@@ -185,7 +193,10 @@ fn sandisk(root: &Path, view: &str) -> crate::devices::FakeDrive {
         29_800_000_000,
         &root.join("media/sky/SANDISK"),
     );
-    d.read_only = matches!(view, "devices-read-only" | "devices-menu-read-only");
+    d.read_only = matches!(
+        view,
+        "devices-read-only" | "devices-menu-read-only" | "menu-background-readonly"
+    );
     if view == "devices-fat-too-big" {
         d.drive.fs_type = "vfat".into();
     }
@@ -920,6 +931,7 @@ fn device_scene(
     root: &Path,
     home: &Path,
     fake: &crate::devices::FakeDevices,
+    size: (u32, u32),
 ) -> Result<()> {
     use crate::ops::{Job, JobKind};
     if view.starts_with("devices-luks") || view == "dialog-tab-unlock" {
@@ -945,7 +957,7 @@ fn device_scene(
         app::land_reads();
         Ok(())
     };
-    if view == "devices-menu-read-only" {
+    if matches!(view, "devices-menu-read-only" | "menu-background-readonly") {
         std::fs::write(stick.join("trip-notes.txt"), b"notes\n")
             .map_err(|e| Error::Message(e.to_string()))?;
     }
@@ -1074,6 +1086,17 @@ fn device_scene(
             let i = row_index(ui, "trip-notes.txt")?;
             ui.invoke_row_menu(i, 330.0, 150.0);
             ui.set_menu_tip_line(menu_line(ui, "Rename")?);
+        }
+        // Right-click on empty space in the read-only stick: New and Paste
+        // are greyed, New folder's reason pinned as a hover would show it.
+        "menu-background-readonly" => {
+            size_window(ui, size)?;
+            app::pin_terminal(Some(vec!["xdg-terminal-exec".into()]));
+            right_click(ui, 520.0, 330.0);
+            if ui.get_overlay() != "menu-file" {
+                return Err(Error::Message(format!("overlay {:?}", ui.get_overlay())));
+            }
+            ui.set_menu_tip_line(menu_line(ui, "New folder")?);
         }
         "devices-menu" => {
             back_home(ui);
@@ -1257,7 +1280,7 @@ fn paint_in(
     }
     // The device scenes plug SANDISK in through the fake backend instead.
     let fake = crate::devices::FakeDevices::new();
-    let devices = (view.starts_with("devices-") || view == "dialog-tab-unlock").then(|| {
+    let devices = plugs_stick(view).then(|| {
         if view != "devices-plugged" {
             fake.plug(sandisk(root, view));
         }
@@ -1519,10 +1542,16 @@ fn paint_in(
         v if v.starts_with("merge-") || v == "dialog-tab-conflict" => {
             merge_scene(&ui, v, root, home)?
         }
-        v if v.starts_with("devices-") || v == "dialog-tab-unlock" => {
-            device_scene(&ui, v, root, home, &fake)?
-        }
-        v if v.starts_with("menu-") && v.ends_with("-keyboard") || v == "menu-typeahead" => {
+        v if plugs_stick(v) => device_scene(&ui, v, root, home, &fake, size)?,
+        v if matches!(
+            v,
+            "menu-keyboard"
+                | "menu-typeahead"
+                | "menu-submenu-keyboard"
+                | "menu-background"
+                | "menu-background-sort"
+        ) =>
+        {
             menu_keys_scene(&ui, v, size)?
         }
         v if v.starts_with("phones-") => phone_scene(&ui, v, root, home, &fake)?,
@@ -2197,17 +2226,35 @@ pub fn snapshot(ui: &AppWindow, size: (u32, u32), out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The menu keyboard frames: real keys through the window, the way a
-/// keyboard user opens a menu and moves in it.
-fn menu_keys_scene(ui: &AppWindow, view: &str, size: (u32, u32)) -> Result<()> {
-    // A menu opened under a row needs the list laid out, so the window is
-    // sized and drawn once before the first key, as a user's would be.
+/// Size the window and draw it once, so the list is laid out before the
+/// first key or click, as it would be for a user.
+fn size_window(ui: &AppWindow, size: (u32, u32)) -> Result<()> {
     ui.window()
         .set_size(slint::PhysicalSize::new(size.0, size.1));
     ui.show().map_err(|e| Error::Message(e.to_string()))?;
     ui.window()
         .take_snapshot()
         .map_err(|e| Error::Message(e.to_string()))?;
+    Ok(())
+}
+
+/// A right click at (`x`, `y`) in the window, through the window.
+fn right_click(ui: &AppWindow, x: f32, y: f32) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let position = slint::LogicalPosition::new(x, y);
+    let button = PointerEventButton::Right;
+    let win = ui.window();
+    win.dispatch_event(WindowEvent::PointerMoved { position });
+    win.dispatch_event(WindowEvent::PointerPressed { position, button });
+    win.dispatch_event(WindowEvent::PointerReleased { position, button });
+    app::land_reads();
+}
+
+/// The menu keyboard frames: real keys through the window, the way a
+/// keyboard user opens a menu and moves in it.
+fn menu_keys_scene(ui: &AppWindow, view: &str, size: (u32, u32)) -> Result<()> {
+    size_window(ui, size)?;
+    app::pin_terminal(Some(vec!["xdg-terminal-exec".into()]));
     let key = |text: &str| ui.invoke_key(text.into(), false, false, false);
     let down = "\u{F701}";
     match view {
@@ -2234,19 +2281,37 @@ fn menu_keys_scene(ui: &AppWindow, view: &str, size: (u32, u32)) -> Result<()> {
                 }
             }
         }
-        // The background menu's preview: Down to Sort by, Right into it.
-        _ => {
-            app::preview_background_menu((240.0, 130.0));
-            for _ in 0..5 {
+        // Right-click on empty space: the background menu, nothing
+        // focused yet.
+        "menu-background" => {
+            right_click(ui, 520.0, 330.0);
+            if ui.get_overlay() != "menu-file" || ui.get_menu_focus() != -1 {
+                return Err(Error::Message("the background menu didn't open".into()));
+            }
+            menu_line(ui, "Select all")?;
+        }
+        // The Menu key with nothing selected opens it 8px in from the
+        // list's corner; ↓ four times is Sort by, → opens it on Name.
+        "menu-submenu-keyboard" | "menu-background-sort" => {
+            if view == "menu-background-sort" {
+                right_click(ui, 520.0, 330.0);
+                key(down);
+            } else {
+                key(app::keys::MENU);
+            }
+            // Paste is greyed (nothing cut or copied), so ↓ skips it.
+            for _ in 0..4 {
                 key(down);
             }
+            if ui.get_menu_focus() != menu_line(ui, "Sort by")? {
+                return Err(Error::Message("Sort by isn't focused".into()));
+            }
             key("\u{F703}");
-            if ui.get_menu_sub_line() < 0 || ui.get_menu_sub_focus() != 0 {
-                return Err(Error::Message(
-                    "the submenu didn't open on its first line".into(),
-                ));
+            if ui.get_menu_sub_line() != menu_line(ui, "Sort by")? || ui.get_menu_sub_focus() != 0 {
+                return Err(Error::Message("the submenu didn't open on Name".into()));
             }
         }
+        _ => unreachable!("menu_keys_scene: {view}"),
     }
     Ok(())
 }

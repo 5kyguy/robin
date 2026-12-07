@@ -198,6 +198,17 @@ impl Dialog {
     }
 }
 
+/// What the New file menu makes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewFile {
+    /// An empty "New file".
+    Empty,
+    /// An empty "New file.md".
+    Markdown,
+    /// A copy of this file in `~/Templates`.
+    Template(OsString),
+}
+
 /// What the window should do after the controller handled an input.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -233,6 +244,10 @@ pub enum Action {
     /// Make a "New folder" in this folder on a worker: on a phone even
     /// the name probe is a round trip over USB.
     MakeFolder(PathBuf),
+    /// Make a new file in this folder on a worker.
+    MakeFile(PathBuf, NewFile),
+    /// Start a terminal in this folder.
+    OpenTerminal(Vec<OsString>, PathBuf),
     /// Rename `from` to `to` in `dir` on a worker (a phone answers over
     /// USB); the inline field waits for the answer.
     Rename {
@@ -269,6 +284,9 @@ pub struct FileMenu {
     pub nav: crate::focus::MenuNav,
     /// Where focus goes back to when the menu closes.
     pub opener: crate::focus::Opener,
+    /// The background menu's lines with their submenus; empty for the item
+    /// menu. When set, `items` are its top level.
+    pub bg: Vec<crate::menus::BgNode>,
 }
 
 /// The DEVICES row menu while it is open.
@@ -492,6 +510,9 @@ pub struct Controller {
     pub select_on_land: Option<std::ffi::OsString>,
     /// The file right-click menu, while open.
     pub file_menu: Option<FileMenu>,
+    /// The terminal "Open terminal here" would start. `None` asks the
+    /// environment each time; tests and renders pin an answer.
+    pub terminal_probe: Option<Option<Vec<OsString>>>,
     /// The last key came from the keyboard, so dialogs draw their focus
     /// ring (`focus_ring` shows after keyboard use, never on a click).
     pub kbd: bool,
@@ -503,6 +524,9 @@ pub struct Controller {
     pub reveal: RefCell<Option<OsString>>,
     /// The folder-size walk started by Properties, if any.
     folder_size: Option<FolderSizeState>,
+    /// The open Properties dialog is for the open folder, not the
+    /// selection.
+    props_dir: bool,
 }
 
 /// A Properties folder-size walk: the cancel flag closing the dialog
@@ -1138,11 +1162,13 @@ impl Controller {
             pacer: None,
             select_on_land: None,
             file_menu: None,
+            terminal_probe: None,
             kbd: false,
             pane: std::cell::Cell::new(Pane::default()),
             rename: None,
             reveal: RefCell::new(None),
             folder_size: None,
+            props_dir: false,
         }
     }
 
@@ -1671,7 +1697,7 @@ impl Controller {
             return Action::None;
         }
         let limits = self.limits();
-        if let Some(why) = limits.write {
+        if let Some(why) = self.read_only_why(&limits).or(limits.write.clone()) {
             return Action::Refuse(why);
         }
         // On a phone, or any gvfs path, every probe and the mkdir are
@@ -1904,6 +1930,13 @@ impl Controller {
             if ctrl_letter(text, 'h') {
                 self.toggle_hidden();
                 return Action::Redraw;
+            }
+            if ctrl_letter(text, 'a') {
+                self.listing.select_all();
+                return Action::Redraw;
+            }
+            if shift && ctrl_letter(text, 'n') {
+                return self.new_folder();
             }
             match text {
                 // Tile size only means something in the grid.
@@ -2519,6 +2552,7 @@ impl Controller {
             nodes: Vec::new(),
             nav: crate::focus::MenuNav::default(),
             opener: crate::focus::Opener::Row(name),
+            bg: Vec::new(),
         });
         let lines = crate::menus::file_menu_for(&self.file_ctx(), self.compact);
         if let Some(m) = self.file_menu.as_mut() {
@@ -2537,8 +2571,7 @@ impl Controller {
     /// Open the menu a pointer-less user can't right-click: the Menu key
     /// or Shift+F10. The item menu opens under the cursor row's name with
     /// its first enabled line focused. With nothing selected the
-    /// background menu is the one to open, at the list's top-left; that
-    /// menu isn't built yet, so nothing opens.
+    /// background menu opens, 8px in from the list's top-left corner.
     fn open_menu_by_key(&mut self) -> Action {
         if self.nav_pending() {
             return Action::None;
@@ -2553,10 +2586,223 @@ impl Controller {
         let Some(index) =
             target.and_then(|name| self.listing.view().iter().position(|e| e.name == name))
         else {
-            return Action::None;
+            let pane = self.pane.get();
+            return self.open_background_menu_with((pane.x + 8.0, pane.y + 8.0), true);
         };
         let at = self.row_anchor(index);
         self.open_file_menu_with(index, at, true)
+    }
+
+    /// A right-click on empty space at (`x`, `y`): the selection clears and
+    /// the background menu opens. Nothing is focused in it until the
+    /// first arrow key.
+    pub fn open_background_menu(&mut self, x: f32, y: f32) -> Action {
+        self.open_background_menu_with((x, y), false)
+    }
+
+    fn open_background_menu_with(&mut self, at: (f32, f32), by_key: bool) -> Action {
+        if self.dialog.is_some()
+            || self.viewer.is_some()
+            || self.nav_pending()
+            || self.rename.as_ref().is_some_and(|r| r.busy)
+        {
+            return Action::None;
+        }
+        self.rename = None;
+        self.device_menu = None;
+        self.listing.clear_selection();
+        let bg = crate::menus::background_menu_for(&self.bg_ctx(), self.compact);
+        let items = crate::menus::bg_items(&bg);
+        let nodes = crate::menus::bg_focus(&bg);
+        self.file_menu = Some(FileMenu {
+            at,
+            target: OsString::new(),
+            acts: vec![None; items.len()],
+            subs: vec![Vec::new(); items.len()],
+            nav: if by_key {
+                crate::focus::MenuNav::opened_by_key(&nodes)
+            } else {
+                crate::focus::MenuNav::opened_by_pointer()
+            },
+            nodes,
+            items,
+            opener: crate::focus::Opener::Window,
+            bg,
+        });
+        Action::Redraw
+    }
+
+    /// The terminal "Open terminal here" would start, if there is one.
+    pub fn terminal(&self) -> Option<Vec<OsString>> {
+        match &self.terminal_probe {
+            Some(pinned) => pinned.clone(),
+            None => crate::terminal::find(),
+        }
+    }
+
+    /// The files in `~/Templates`, by name: plain files, not hidden.
+    fn templates(&self) -> Vec<OsString> {
+        let Some(dir) = self.env.home.as_ref().map(|h| h.join("Templates")) else {
+            return Vec::new();
+        };
+        let mut names: Vec<OsString> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                !e.file_name().to_string_lossy().starts_with('.')
+                    && e.file_type().is_ok_and(|t| t.is_file())
+            })
+            .map(|e| e.file_name())
+            .collect();
+        names.sort();
+        names.truncate(30);
+        names
+    }
+
+    /// What the background menu ticks and greys out here.
+    pub fn bg_ctx(&self) -> crate::menus::BgCtx {
+        let limits = self.limits();
+        crate::menus::BgCtx {
+            can_paste: self.clip.clip().is_some(),
+            in_trash: self.in_trash(),
+            write: self.read_only_why(&limits).or_else(|| limits.write.clone()),
+            grid: self.grid,
+            sort: self.listing.sort(),
+            folders_first: self.listing.folders_first(),
+            show_hidden: self.listing.show_hidden(),
+            terminal: self.terminal().is_some(),
+            templates: self.templates(),
+        }
+    }
+
+    /// A line of the background menu was chosen: `path` is the line at
+    /// each level, top first. A greyed line does nothing and the menu
+    /// stays open, so its tooltip can be read.
+    fn bg_pick(&mut self, path: Vec<usize>) -> Action {
+        use crate::menus::BgAct;
+        let Some(menu) = self.file_menu.as_ref() else {
+            return Action::None;
+        };
+        let Some(node) = crate::menus::bg_find(&menu.bg, &path) else {
+            return Action::None;
+        };
+        let (Some(act), false) = (node.act.clone(), node.item.off) else {
+            return Action::MenuFocus;
+        };
+        if let Some(m) = self.file_menu.take() {
+            self.return_focus(&m.opener);
+        }
+        match act {
+            BgAct::NewFolder => self.new_folder(),
+            BgAct::NewEmpty => self.new_file(NewFile::Empty),
+            BgAct::NewMarkdown => self.new_file(NewFile::Markdown),
+            BgAct::NewTemplate(name) => self.new_file(NewFile::Template(name)),
+            BgAct::SelectAll => {
+                self.listing.select_all();
+                Action::Redraw
+            }
+            BgAct::Paste => match self.clip.paste(&self.dir) {
+                Some(job) if !self.nav_pending() => Action::Run(job),
+                _ => Action::Redraw,
+            },
+            BgAct::View(grid) => match self.set_grid(grid) {
+                Action::None => Action::Redraw,
+                a => a,
+            },
+            BgAct::SortKey(key) => {
+                let (_, dir) = self.listing.sort();
+                self.listing.set_sort(key, dir);
+                Action::Redraw
+            }
+            BgAct::SortDir(dir) => {
+                let (key, _) = self.listing.sort();
+                self.listing.set_sort(key, dir);
+                Action::Redraw
+            }
+            BgAct::FoldersFirst => {
+                let on = !self.listing.folders_first();
+                self.listing.set_folders_first(on);
+                Action::Redraw
+            }
+            BgAct::ShowHidden => {
+                self.toggle_hidden();
+                Action::Redraw
+            }
+            BgAct::OpenTerminal => match self.terminal() {
+                Some(argv) => Action::OpenTerminal(argv, self.dir.clone()),
+                None => Action::Refuse(crate::menus::NO_TERMINAL.into()),
+            },
+            BgAct::CopyPath => Action::CopyPaths(vec![self.dir.clone()]),
+            BgAct::Properties => {
+                self.begin_dir_folder_size();
+                Action::Open(Dialog::Properties(self.folder_properties()))
+            }
+        }
+    }
+
+    /// A new file in the open folder: "New file", "New file.md" or a copy
+    /// of a template, under a free name, created and selected.
+    pub fn new_file(&mut self, kind: NewFile) -> Action {
+        if self.nav_pending() || self.in_trash() {
+            return Action::None;
+        }
+        let limits = self.limits();
+        if let Some(why) = self.read_only_why(&limits).or(limits.write.clone()) {
+            return Action::Refuse(why);
+        }
+        let templates = self.env.home.as_ref().map(|h| h.join("Templates"));
+        if limits.slow {
+            return Action::MakeFile(self.dir.clone(), kind);
+        }
+        match make_file(&self.dir, &kind, templates.as_deref()) {
+            Ok(name) => {
+                let _ = self.refresh();
+                self.listing.select_only(name.into());
+                Action::Redraw
+            }
+            Err(e) => Action::Refuse(make_file_failed_text(&self.dir, &e)),
+        }
+    }
+
+    /// Properties of the open folder itself: Kind, Size (what it holds
+    /// directly), Location, Modified, Permissions.
+    pub fn folder_properties(&self) -> Props {
+        let home = self.env.home.as_deref();
+        let offset = |t| {
+            self.clock
+                .map_or_else(|| crate::model::local_offset(t), |c| c.1)
+        };
+        let meta = std::fs::metadata(&self.dir).ok();
+        let (modified, mode) = meta.as_ref().map_or_else(
+            || ("—".to_string(), "—".to_string()),
+            |m| {
+                use std::os::unix::fs::PermissionsExt;
+                (
+                    m.modified().map_or_else(
+                        |_| "—".into(),
+                        |t| crate::model::format_date(secs(t), offset),
+                    ),
+                    mode_text(m.permissions().mode()),
+                )
+            },
+        );
+        let parent = self
+            .dir
+            .parent()
+            .map_or_else(|| "/".to_string(), |p| tilde(p, home));
+        let mut facts = vec![PropFact::new("Kind", "Folder")];
+        self.push_count_facts(&mut facts);
+        facts.extend([
+            PropFact::new("Location", parent),
+            PropFact::new("Modified", modified),
+            PropFact::new("Permissions", mode),
+        ]);
+        Props {
+            title: self.dir_name(),
+            glyph: file_icon(true, "").0.into(),
+            facts,
+        }
     }
 
     /// Where a menu opened from the keyboard goes for view row `index`:
@@ -2638,9 +2884,12 @@ impl Controller {
             Step::Close => self.close_menu(),
             Step::Pick(path) => {
                 let line = path.first().copied().unwrap_or(0);
+                if self.file_menu.as_ref().is_some_and(|m| !m.bg.is_empty()) {
+                    return self.bg_pick(path);
+                }
                 if path.len() > 1 {
-                    // Only a menu with submenus has these; the item menu
-                    // and the DEVICES menu have none.
+                    // Only the background menu has submenus; the item
+                    // menu and the DEVICES menu have none.
                     return Action::MenuFocus;
                 }
                 if self.file_menu.is_some() {
@@ -2725,6 +2974,9 @@ impl Controller {
         // A line with a submenu opens it instead.
         if menu.nodes.get(line).is_some_and(|n| !n.kids.is_empty()) {
             return self.menu_click(0, line);
+        }
+        if !menu.bg.is_empty() {
+            return self.bg_pick(vec![line]);
         }
         let (Some(Some(act)), Some(item)) = (menu.acts.get(line), menu.items.get(line)) else {
             return Action::None;
@@ -2990,6 +3242,9 @@ impl Controller {
 
     /// The Properties dialog for the selection.
     pub fn properties(&self) -> Props {
+        if self.props_dir {
+            return self.folder_properties();
+        }
         let names = self.names();
         let home = self.env.home.as_deref();
         let offset = |t| {
@@ -3119,11 +3374,31 @@ impl Controller {
         let _ = self.apply_folder_size(gen, progress);
     }
 
+    /// Start a folder-size walk for the open folder itself (the
+    /// background menu's Properties), not the selection.
+    pub fn begin_dir_folder_size(&mut self) {
+        let gen = self
+            .folder_size
+            .as_ref()
+            .map(|s| s.gen)
+            .unwrap_or(0)
+            .wrapping_add(1);
+        self.cancel_folder_size();
+        self.props_dir = true;
+        self.folder_size = Some(FolderSizeState {
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            gen,
+            progress: crate::foldersize::Progress::counting(),
+            roots: vec![crate::foldersize::Root::Dir(self.dir.clone())],
+        });
+    }
+
     fn cancel_folder_size(&mut self) {
         if let Some(s) = &self.folder_size {
             s.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.folder_size = None;
+        self.props_dir = false;
     }
 
     /// Apply a progress update from the worker. False when the dialog
@@ -3148,6 +3423,12 @@ impl Controller {
             facts.push(PropFact::new("Size", value));
             return;
         }
+        self.push_count_facts(facts);
+    }
+
+    /// The Size row, and once it is done the Contents and unreadable
+    /// rows, from the running or finished folder-size walk.
+    fn push_count_facts(&self, facts: &mut Vec<PropFact>) {
         let progress = self
             .folder_size
             .as_ref()
@@ -4847,29 +5128,10 @@ pub fn hold_unlock() {
     });
 }
 
-/// Renders: open the background menu's preview (the spec's lines, with
-/// the Sort by submenu) as if the Menu key had, at `at`. The empty-space
-/// menu itself isn't built yet; the frame drives this one with real keys.
-pub fn preview_background_menu(at: (f32, f32)) {
-    with_state(|ui, st| {
-        {
-            let mut s = st.borrow_mut();
-            let (items, subs) = crate::menus::background_preview(s.ctl.compact);
-            let nodes = crate::menus::nodes(&items, &subs);
-            s.ctl.kbd = true;
-            s.ctl.file_menu = Some(FileMenu {
-                at,
-                target: OsString::new(),
-                acts: vec![None; items.len()],
-                nav: crate::focus::MenuNav::opened_by_key(&nodes),
-                nodes,
-                subs,
-                items,
-                opener: crate::focus::Opener::Window,
-            });
-        }
-        redraw(&ui, &st.borrow());
-    });
+/// Renders: pin the terminal "Open terminal here" finds (`None` for
+/// "No terminal found"), so a frame doesn't depend on the machine.
+pub fn pin_terminal(found: Option<Vec<OsString>>) {
+    with_state(|_, st| st.borrow_mut().ctl.terminal_probe = Some(found));
 }
 
 /// Renders: [Unlock] pressed with `typed` in the field.
@@ -6153,6 +6415,20 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         }
     });
     let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_menu_sub2_pick(move |line| {
+        let action = st2.borrow_mut().ctl.menu_click(2, line.max(0) as usize);
+        if let Some(ui) = w2.upgrade() {
+            apply(&ui, &st2, action);
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_bg_menu(move |x, y| {
+        let Some(ui) = w2.upgrade() else { return };
+        blur_rename(&ui, &st2);
+        let action = st2.borrow_mut().ctl.open_background_menu(x, y);
+        apply(&ui, &st2, action);
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
     ui.on_row_menu(move |index, x, y| {
         let Some(ui) = w2.upgrade() else { return };
         blur_rename(&ui, &st2);
@@ -7198,6 +7474,11 @@ fn decode_landed(ui: &AppWindow, st: &Shared, done: DecodeDone) {
 /// reaps it so it never lingers as a zombie. Renders and tests record
 /// the argv instead of running anything.
 fn launch(ui: &AppWindow, st: &Shared, argv: Vec<OsString>) {
+    launch_in(ui, st, argv, None);
+}
+
+/// [`launch`] in `cwd`, which is what "Open terminal here" starts in.
+fn launch_in(ui: &AppWindow, st: &Shared, argv: Vec<OsString>, cwd: Option<PathBuf>) {
     if SCRIPTED.with(|s| s.get()) {
         LAUNCHED.with(|l| l.borrow_mut().push(argv));
         return;
@@ -7211,6 +7492,9 @@ fn launch(ui: &AppWindow, st: &Shared, argv: Vec<OsString>) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
     match own_session(&mut cmd).spawn() {
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
@@ -8361,6 +8645,117 @@ pub fn make_folder_failed_text(dir: &Path, e: &Error) -> String {
     format!("Couldn't create a folder in {at}: {e}")
 }
 
+/// Make a new file in `dir` under a free name and return it: "New file",
+/// "New file 2" and so on; "New file.md" for Markdown; a template's own
+/// name with " 2" before its extension when that is taken. A template is
+/// copied from `templates`, without following a link.
+pub fn make_file(dir: &Path, kind: &NewFile, templates: Option<&Path>) -> Result<String> {
+    let (stem, ext) = match kind {
+        NewFile::Empty => ("New file".to_string(), String::new()),
+        NewFile::Markdown => ("New file".to_string(), ".md".to_string()),
+        NewFile::Template(name) => {
+            let p = Path::new(name);
+            let ext = p
+                .extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default();
+            let stem = p.file_stem().map_or_else(
+                || name.to_string_lossy().into_owned(),
+                |s| s.to_string_lossy().into_owned(),
+            );
+            (stem, ext)
+        }
+    };
+    let source = match kind {
+        NewFile::Template(name) => {
+            let folder = templates.ok_or_else(|| Error::Message("no Templates folder".into()))?;
+            let (file, _) = DirFd::open(folder)?.open_file_nofollow(name)?;
+            Some(file)
+        }
+        _ => None,
+    };
+    let name = (1..1000)
+        .map(|n| {
+            if n == 1 {
+                format!("{stem}{ext}")
+            } else {
+                format!("{stem} {n}{ext}")
+            }
+        })
+        .find(|n| dir.join(n).symlink_metadata().is_err())
+        .ok_or_else(|| Error::Message(format!("too many files named {stem}")))?;
+    let fd = DirFd::open(dir)?;
+    let made = rustix::fs::openat(
+        fd.as_fd(),
+        name.as_str(),
+        rustix::fs::OFlags::WRONLY
+            | rustix::fs::OFlags::CREATE
+            | rustix::fs::OFlags::EXCL
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::from(0o666),
+    )
+    .map_err(|e| Error::io(dir.join(&name), std::io::Error::from(e)))?;
+    if let Some(mut from) = source {
+        let mut to = std::fs::File::from(made);
+        if let Err(e) = std::io::copy(&mut from, &mut to) {
+            drop(to);
+            let _ = rustix::fs::unlinkat(fd.as_fd(), name.as_str(), rustix::fs::AtFlags::empty());
+            return Err(Error::io(dir.join(&name), e));
+        }
+    }
+    Ok(name)
+}
+
+/// The danger toast for a New file that failed.
+pub fn make_file_failed_text(dir: &Path, e: &Error) -> String {
+    let at = dir.file_name().map_or_else(
+        || dir.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    format!("Couldn't create a file in {at}: {e}")
+}
+
+/// New file off the UI thread: create it on a worker, then a reread that
+/// selects it, or a toast saying why not.
+fn make_file_async(ui: &AppWindow, st: &Shared, dir: PathBuf, kind: NewFile) {
+    let at = dir.clone();
+    let templates = st
+        .borrow()
+        .ctl
+        .env
+        .home
+        .as_ref()
+        .map(|h| h.join("Templates"));
+    run_device(
+        ui,
+        st,
+        move || make_file(&at, &kind, templates.as_deref()),
+        move |ui, st, made| match made {
+            Ok(name) => {
+                let ticket = {
+                    let mut s = st.borrow_mut();
+                    if s.ctl.dir != dir {
+                        return;
+                    }
+                    s.ctl.select_on_land = Some(name.into());
+                    s.ctl.begin_refresh()
+                };
+                start_read(ticket);
+                let _ = ui;
+            }
+            Err(e) => show_toast(
+                ui,
+                st,
+                "danger",
+                make_file_failed_text(&dir, &e),
+                Vec::new(),
+                false,
+                "",
+            ),
+        },
+    );
+}
+
 /// New folder off the UI thread: mkdir on a worker, then a reread that
 /// selects it, or a toast saying why not.
 fn make_folder_async(ui: &AppWindow, st: &Shared, dir: PathBuf) {
@@ -8661,10 +9056,16 @@ fn sync_menu_focus(ui: &AppWindow, ctl: &Controller) {
         return;
     };
     ui.set_menu_focus(nav.at(0).map_or(-1, |i| i as i32));
-    match (nav.open_sub(), ctl.file_menu.as_ref()) {
+    let menu = ctl.file_menu.as_ref();
+    // The submenu beside the focused line, and the one beside that.
+    match (nav.open_sub(), menu) {
         (Some(line), Some(m)) => {
             if ui.get_menu_sub_line() != line as i32 {
-                let mut sub = m.subs.get(line).cloned().unwrap_or_default();
+                let mut sub = if m.bg.is_empty() {
+                    m.subs.get(line).cloned().unwrap_or_default()
+                } else {
+                    crate::menus::bg_items(crate::menus::bg_level(&m.bg, &[line]))
+                };
                 crate::menus::stack(&mut sub, ctl.compact);
                 ui.set_menu_sub_items(ModelRc::new(Rc::new(VecModel::from(sub))));
                 ui.set_menu_sub_line(line as i32);
@@ -8674,6 +9075,20 @@ fn sync_menu_focus(ui: &AppWindow, ctl: &Controller) {
         _ => {
             ui.set_menu_sub_line(-1);
             ui.set_menu_sub_focus(-1);
+        }
+    }
+    match (nav.depth() >= 3, nav.at(0), nav.at(1), menu) {
+        (true, Some(l0), Some(l1), Some(m)) if !m.bg.is_empty() => {
+            if ui.get_menu_sub2_line() != l1 as i32 {
+                let sub = crate::menus::bg_items(crate::menus::bg_level(&m.bg, &[l0, l1]));
+                ui.set_menu_sub2_items(ModelRc::new(Rc::new(VecModel::from(sub))));
+                ui.set_menu_sub2_line(l1 as i32);
+            }
+            ui.set_menu_sub2_focus(nav.at(2).map_or(-1, |i| i as i32));
+        }
+        _ => {
+            ui.set_menu_sub2_line(-1);
+            ui.set_menu_sub2_focus(-1);
         }
     }
 }
@@ -9012,6 +9427,8 @@ fn apply(ui: &AppWindow, st: &Shared, action: Action) {
             start_read(ticket);
         }
         Action::MakeFolder(dir) => make_folder_async(ui, st, dir),
+        Action::MakeFile(dir, kind) => make_file_async(ui, st, dir, kind),
+        Action::OpenTerminal(argv, dir) => launch_in(ui, st, argv, Some(dir)),
         Action::Rename { dir, from, to } => rename_async(ui, st, dir, from, to),
         Action::RenameUi => sync_rename(ui, &st.borrow()),
         Action::CopyPaths(paths) => copy_paths(ui, st, paths),
@@ -13604,7 +14021,7 @@ mod tests {
     }
 
     #[test]
-    fn shift_f10_opens_it_too_and_nothing_selected_opens_nothing_yet() {
+    fn shift_f10_opens_it_too_and_nothing_selected_opens_the_background_menu() {
         let mut c = setup("menu-f10");
         assert_eq!(
             press(&mut c, keys::F10),
@@ -13614,10 +14031,11 @@ mod tests {
         assert!(c.file_menu.is_none());
         assert_eq!(
             c.key_at(keys::F10, false, true, false, Instant::now()),
-            Action::None,
-            "no selection: the background menu is not built yet"
+            Action::Redraw,
+            "no selection: the background menu"
         );
-        assert!(c.file_menu.is_none());
+        assert!(c.file_menu.as_ref().is_some_and(|m| !m.bg.is_empty()));
+        c.close_menu();
         select(&mut c, "a.jpg");
         assert_eq!(
             c.key_at(keys::F10, false, true, false, Instant::now()),
@@ -13983,5 +14401,101 @@ mod tests {
             crate::focus::tab_step(&u.stops(), u.focus, true),
             UNLOCK_FIELD
         );
+    }
+
+    /// The path of the background menu line labelled `label` (top level).
+    fn bg_line(c: &Controller, label: &str) -> Vec<usize> {
+        let menu = c.file_menu.as_ref().expect("the background menu is open");
+        vec![menu
+            .bg
+            .iter()
+            .position(|n| n.item.label == label)
+            .unwrap_or_else(|| panic!("no {label} line"))]
+    }
+
+    #[test]
+    fn right_clicking_empty_space_clears_the_selection_and_opens_the_background_menu() {
+        let mut c = setup("bg-open");
+        select(&mut c, "a.jpg");
+        assert_eq!(c.open_background_menu(300.0, 300.0), Action::Redraw);
+        assert!(c.listing.selection().is_empty());
+        let m = c.file_menu.as_ref().unwrap();
+        assert!(!m.bg.is_empty());
+        assert_eq!(m.nav.at(0), None, "a pointer-opened menu focuses nothing");
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn paste_in_the_background_menu_is_greyed_with_nothing_to_paste_and_pastes_here() {
+        let mut c = setup("bg-paste");
+        c.open_background_menu(300.0, 300.0);
+        let paste = bg_line(&c, "Paste");
+        let node = crate::menus::bg_find(&c.file_menu.as_ref().unwrap().bg, &paste).unwrap();
+        assert!(node.item.off, "nothing copied yet");
+        assert_eq!(
+            node.item.tip,
+            "Nothing to paste: cut or copy something first"
+        );
+        assert_eq!(c.file_menu_pick(paste[0]), Action::MenuFocus);
+        assert!(c.file_menu.is_some(), "a greyed line leaves the menu open");
+
+        c.file_menu = None;
+        select(&mut c, "a.jpg");
+        c.key("c", true, false);
+        let into = c.dir.join("raw-exports");
+        go(&mut c, into.clone());
+        c.open_background_menu(300.0, 300.0);
+        let paste = bg_line(&c, "Paste");
+        let node = crate::menus::bg_find(&c.file_menu.as_ref().unwrap().bg, &paste).unwrap();
+        assert!(!node.item.off);
+        let Action::Run(job) = c.file_menu_pick(paste[0]) else {
+            panic!("Paste should start a job");
+        };
+        assert_eq!(job.dest, into, "it pastes into the open folder");
+        assert!(c.file_menu.is_none());
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn the_menu_key_with_nothing_selected_opens_the_background_menu_inside_the_list() {
+        let mut c = setup("bg-key");
+        c.pane.set(Pane {
+            x: 200.0,
+            y: 60.0,
+            width: 600.0,
+            height: 400.0,
+            scroll: 0.0,
+        });
+        c.key_at(keys::F10, false, true, false, Instant::now());
+        let m = c.file_menu.as_ref().expect("Shift+F10 opens the menu");
+        assert_eq!(m.at, (208.0, 68.0));
+        assert!(!m.bg.is_empty());
+        assert!(m.nav.at(0).is_some(), "a key-opened menu focuses a line");
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn the_background_menus_properties_count_the_open_folder() {
+        let mut c = setup("bg-props");
+        c.open_background_menu(300.0, 300.0);
+        let line = bg_line(&c, "Properties");
+        let Action::Open(d) = c.file_menu_pick(line[0]) else {
+            panic!("Properties opens a dialog");
+        };
+        c.open_dialog(d);
+        let p = c.properties();
+        assert_eq!(p.title, "Pictures");
+        assert_eq!(p.facts[1].key, "Size");
+        assert_eq!(p.facts[1].suffix, "Counting…");
+        c.run_folder_size_now();
+        let p = c.properties();
+        assert_eq!(p.facts[1].value, "2 B");
+        assert_eq!(p.facts[2].key, "Contents");
+        assert_eq!(p.facts[2].value, "2 files, 1 folder");
+        let flag = c.folder_size.as_ref().unwrap().cancel.clone();
+        c.button(0);
+        assert!(flag.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!c.props_dir);
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
     }
 }
