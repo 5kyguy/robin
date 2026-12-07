@@ -232,6 +232,59 @@ component StateButton inherits Rectangle {
     button-touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+// The Open with "Always use" checkbox (DESIGN §4): a 14px box and the
+// type's label, which wraps rather than being cut short. The box's
+// keyboard ring matches the Unlock eye.
+component AlwaysCheck inherits Rectangle {
+    in property <string> caption;
+    in property <bool> checked;
+    in property <bool> ring;
+    in property <color> ink;
+    in property <color> accent;
+    in property <color> on-accent;
+    in property <color> line-ink;
+    callback clicked;
+    height: max(32px, always-label.preferred-height);
+    accessible-role: checkbox;
+    accessible-label: caption;
+    accessible-checked: checked;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Rectangle {
+            width: 14px;
+            height: parent.height;
+            Rectangle {
+                y: (parent.height - 14px) / 2;
+                width: 14px;
+                height: 14px;
+                border-radius: 2px;
+                border-color: ring ? accent : line-ink;
+                border-width: ring ? 2px : 1px;
+                background: checked ? accent : transparent;
+                if checked: Text { text: "󰄬"; font-size: 12px; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            if ring: Rectangle {
+                x: -4px;
+                y: (parent.height - 22px) / 2;
+                width: 22px;
+                height: 22px;
+                border-radius: 4px;
+                border-width: 2px;
+                border-color: accent;
+            }
+        }
+        always-label := Text {
+            text: caption;
+            font-size: 12px;
+            color: ink;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
 // One menu panel (DESIGN §7), shared by every context menu and every
 // submenu: the item menu, the DEVICES menu, a submenu opened with `→`,
 // and the background menu built on it. Keyboard focus and the pointer
@@ -3631,6 +3684,12 @@ export component AppWindow inherits Window {
             ow-keys := FocusScope {
                 width: 100%;
                 height: 100%;
+                // Footer height (DESIGN §4): 72 when the checkbox is on
+                // its own row (32 + 8 + 32), else 32 with the buttons.
+                property <length> always-w: 22px + always-measure.preferred-width;
+                property <length> btns-w: ow-cancel.width + 8px + ow-open.width;
+                property <bool> ow-stacked: always-w + 16px + btns-w > parent.width - 40px;
+                property <length> ow-foot-h: ow-stacked ? 72px : 32px;
                 capture-key-pressed(e) => {
                     if !live { return reject; }
                     if e.text == Key.Escape {
@@ -3725,7 +3784,7 @@ export component AppWindow inherits Window {
                 x: 12px;
                 y: 96px;
                 width: parent.width - 24px;
-                height: parent.height - 96px - 16px - 32px - 14px;
+                height: parent.height - 96px - 16px - 14px - ow-foot-h;
                 viewport-height: ow-lines.preferred-height;
                 property <int> ow-reveal-tick: root.ow-reveal;
                 changed ow-reveal-tick => {
@@ -3836,59 +3895,60 @@ export component AppWindow inherits Window {
                 border-radius: 1.5px;
                 background: muted;
             }
-            Rectangle {
+            always-measure := Text {
+                x: 0px;
+                y: 0px;
+                text: root.ow-always-label;
+                font-size: 12px;
+                opacity: 0;
+            }
+            ow-foot-bg := Rectangle {
+                x: 10px;
+                y: ow-footer.y - 6px;
+                width: parent.width - 20px;
+                height: parent.height - self.y - 1px;
+                background: surface;
+            }
+            ow-footer := VerticalLayout {
                 x: 20px;
-                y: parent.height - 16px - 32px;
+                y: parent.height - 16px - self.height;
                 width: parent.width - 40px;
-                height: 32px;
+                spacing: 8px;
+                // 14px box + 8px to the text, then the label at its natural
+                // width. Stack when that, a 16px gap, and the buttons
+                // don't fit on one line (DESIGN §4). Preferred-height
+                // doesn't always see the conditional row, so the height
+                // is set from `stacked` directly (72 = 32 + 8 + 32).
+                property <bool> stacked: ow-stacked;
+                height: ow-foot-h;
+                if stacked: AlwaysCheck {
+                    caption: root.ow-always-label;
+                    checked: root.ow-always;
+                    ring: at == 2;
+                    ink: root.text; accent: root.accent; on-accent: root.on-accent; line-ink: root.line;
+                    clicked => { if live { root.ow-pointer(2); root.ow-toggle-always(); } }
+                }
                 HorizontalLayout {
-                    spacing: 8px;
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        height: 32px;
-                        accessible-role: checkbox;
-                        accessible-label: root.ow-always-label;
-                        accessible-checked: root.ow-always;
-                        Rectangle {
-                            x: 0px;
-                            y: 9px;
-                            width: 14px;
-                            height: 14px;
-                            border-radius: 2px;
-                            border-color: at == 2 ? accent : line;
-                            border-width: at == 2 ? 2px : 1px;
-                            background: root.ow-always ? accent : transparent;
-                            if root.ow-always: Text { text: "󰄬"; font-size: 12px; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
-                        }
-                        if at == 2: Rectangle {
-                            x: -4px;
-                            y: 5px;
-                            width: 22px;
-                            height: 22px;
-                            border-radius: 4px;
-                            border-width: 2px;
-                            border-color: accent;
-                        }
-                        Text {
-                            x: 22px;
-                            width: parent.width - 22px;
-                            height: parent.height;
-                            text: root.ow-always-label;
-                            font-size: 12px;
-                            color: text;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        TouchArea { mouse-cursor: pointer; clicked => { if live { root.ow-pointer(2); root.ow-toggle-always(); } } }
+                    height: 32px;
+                    if !stacked: AlwaysCheck {
+                        caption: root.ow-always-label;
+                        checked: root.ow-always;
+                        ring: at == 2;
+                        ink: root.text; accent: root.accent; on-accent: root.on-accent; line-ink: root.line;
+                        clicked => { if live { root.ow-pointer(2); root.ow-toggle-always(); } }
                     }
-                    StateButton {
+                    // At least 16px from the label to [Cancel] when they
+                    // share the row; otherwise this just pushes the buttons
+                    // to the right.
+                    Rectangle { horizontal-stretch: 1; min-width: stacked ? 0px : 16px; }
+                    ow-cancel := StateButton {
                         label: "Cancel";
                         ring: at == 3;
                         ink: root.text; line-ink: root.line; accent: root.accent; on-accent: root.on-accent; hover-bg: root.hover;
                         clicked => { if live { root.ow-pointer(3); root.ow-cancel(); } }
                     }
-                    StateButton {
+                    Rectangle { width: 8px; }
+                    ow-open := StateButton {
                         label: "Open";
                         primary: true;
                         ring: at == 4;

@@ -22,6 +22,17 @@ pub const OW_ALWAYS: i32 = 2;
 pub const OW_CANCEL: i32 = 3;
 pub const OW_OPEN: i32 = 4;
 
+/// Gap between the Always use checkbox and [Cancel] when they share a row.
+pub const ALWAYS_GAP: f32 = 16.0;
+/// The 14px box plus the 8px before the label text.
+pub const ALWAYS_BOX: f32 = 22.0;
+
+/// Whether the checkbox sits on its own row above the buttons: when
+/// the label, a 16px gap, and the buttons don't fit in `footer`.
+pub fn always_on_own_row(footer: f32, label: f32, buttons: f32) -> bool {
+    footer < label + ALWAYS_BOX + ALWAYS_GAP + buttons
+}
+
 /// The open dialog.
 pub(super) struct OpenWith {
     chooser: Chooser,
@@ -797,5 +808,23 @@ mod tests {
             seen.push(n);
         }
         assert!(!seen.iter().any(|n| n == "Vim"), "{seen:?}");
+    }
+
+    #[test]
+    fn the_always_checkbox_moves_to_its_own_row_when_a_16px_gap_wont_fit() {
+        // [Cancel] and [Open] are each at least 88, with 8px between them.
+        let buttons = 88.0 + 8.0 + 88.0;
+        let label = 223.0;
+        // A 480-wide dialog's footer is 440; 480-window is 448 − 40 = 408.
+        assert!(
+            always_on_own_row(440.0, label, buttons),
+            "a 480-wide dialog can't keep 16px to [Cancel]"
+        );
+        assert!(always_on_own_row(408.0, label, buttons));
+        // Wide enough: label + 22 + 16 + 184 = 445.
+        assert!(!always_on_own_row(445.0, label, buttons));
+        assert!(always_on_own_row(444.0, label, buttons));
+        // A short label still shares the row in a 480-wide dialog.
+        assert!(!always_on_own_row(440.0, 100.0, buttons));
     }
 }
