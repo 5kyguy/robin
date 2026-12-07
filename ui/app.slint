@@ -1295,8 +1295,6 @@ export component AppWindow inherits Window {
     in property <bool> conflict-replace-warn: false;
     // Path completion: matching folders, at most 8 shown.
     in property <[string]> completions;
-    // The context menu's lines, for "menu-file" and "menu-bg".
-    in property <[MenuItem]> menu-items;
     // The shortcut overlay's three columns and its filter text.
     in property <[KeySection]> key-sections;
     in property <string> key-filter: "";
@@ -1617,6 +1615,14 @@ export component AppWindow inherits Window {
     in property <int> menu-sub-line: -1;
     in property <int> menu-sub-focus: -1;
     in property <[MenuItem]> menu-sub-items;
+    // A submenu of that submenu (New file › From template ›), opened from
+    // line `menu-sub2-line` of the first.
+    in property <int> menu-sub2-line: -1;
+    in property <int> menu-sub2-focus: -1;
+    in property <[MenuItem]> menu-sub2-items;
+    callback menu-sub2-pick(int);
+    // A right click on empty space in the list or grid, at the pointer.
+    callback bg-menu(length, length);
     // The pointer entered or left a line of the menu (level 0) or its
     // submenu (level 1).
     callback menu-hovered(int, int, bool);
@@ -2066,6 +2072,15 @@ export component AppWindow inherits Window {
             Rectangle {
                 vertical-stretch: 1;
                 background: bg;
+                // Empty space, behind the rows: a right click opens the
+                // background menu (DESIGN §7).
+                TouchArea {
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                            root.bg-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
+                }
                 if state == "files" && !grid: VerticalLayout {
                     opacity: nav-busy ? 0.6 : 1;
                     if trash-view: Rectangle {
@@ -3022,9 +3037,8 @@ export component AppWindow inherits Window {
         }
     }
 
-    if !harness && (overlay == "trash" || overlay == "trash-no" || overlay == "delete" || overlay == "move-refused" || overlay == "menu-bg"): Rectangle {
-        // Menus open over the window as it is; dialogs get the scrim.
-        background: overlay == "menu-bg" ? transparent : #000000.with-alpha(0.6);
+    if !harness && (overlay == "trash" || overlay == "trash-no" || overlay == "delete" || overlay == "move-refused"): Rectangle {
+        background: #000000.with-alpha(0.6);
         if overlay == "delete" || overlay == "trash" || overlay == "trash-no": Rectangle {
             // 440 wide, or 16 clear of each window edge when that is less.
             width: min(440px, parent.width - 32px);
@@ -3189,55 +3203,6 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if overlay == "menu-bg": Rectangle {
-            // From the pointer: empty space in the list (mock only).
-            // Kept 8 inside the window: a menu that would run off the right
-            // or bottom edge opens up or left of the pointer instead, and
-            // one taller than the window scrolls.
-            property <length> at-x: 620px;
-            property <length> at-y: 300px;
-            width: min(248px, parent.width - 16px);
-            height: min(menu-list.preferred-height, parent.height - 16px);
-            x: at-x + self.width + 8px <= parent.width ? at-x : max(8px, min(at-x, parent.width - 8px) - self.width);
-            y: at-y + self.height + 8px <= parent.height ? at-y : max(8px, min(at-y, parent.height - 8px) - self.height);
-            clip: true;
-            background: surface;
-            border-radius: 10px;
-            border-width: 1px;
-            border-color: hairline;
-            Flickable {
-            viewport-height: menu-list.preferred-height;
-            menu-list := VerticalLayout {
-                width: parent.width;
-                padding: 4px;
-                spacing: 0px;
-                for item in menu-items: Rectangle {
-                    height: item.sep ? 9px : (compact ? 24px : 28px);
-                    if item.sep: Rectangle {
-                        x: 4px;
-                        y: 4px;
-                        width: parent.width - 8px;
-                        height: 1px;
-                        background: divider;
-                    }
-                    if !item.sep: Rectangle {
-                        border-radius: 6px;
-                        background: item-touch.has-hover ? selected : transparent;
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            spacing: 8px;
-                            Text { text: item.glyph; width: 16px; font-size: 14px; color: item.danger ? danger : muted; vertical-alignment: center; horizontal-alignment: center; }
-                            Text { text: item.label; font-size: 12px; color: item.danger ? danger : text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                            if item.shortcut != "": Text { text: item.shortcut; font-size: 11px; color: item.danger ? danger : muted; vertical-alignment: center; }
-                            if item.sub: Text { text: "󰅂"; font-size: 12px; color: muted; vertical-alignment: center; }
-                        }
-                        item-touch := TouchArea { }
-                    }
-                }
-            }
-            }
-        }
     }
 
     // The file menu (DESIGN §7), at the pointer; a click anywhere else
@@ -3275,17 +3240,36 @@ export component AppWindow inherits Window {
         }
         // A submenu opens beside the line it came from, flipped to the left
         // where it would run off the window, and shares the one highlight.
-        if menu-sub-line >= 0 && menu-sub-line < file-menu-items.length: file-sub := MenuPanel {
-            width: min(220px, parent.width - 16px);
-            height: min(self.list-h, parent.height - 16px);
-            x: file-menu.x + file-menu.width - 4px + self.width + 8px <= parent.width ? file-menu.x + file-menu.width - 4px : max(8px, file-menu.x - self.width + 4px);
-            y: max(8px, min(file-menu.y + 4px + file-menu-items[menu-sub-line].top + file-menu.viewport-y - 4px, parent.height - 8px - self.height));
-            items: menu-sub-items;
-            line-focus: menu-sub-focus;
-            compact: compact;
-            surface: surface; hairline: hairline; divider: divider; selected: selected; ink: text; muted: muted; danger: danger;
-            picked(i) => { root.menu-sub-pick(i); }
-            hovered(i, over) => { root.menu-hovered(1, i, over); }
+        // New file › From template › opens one more beside that.
+        if menu-sub-line >= 0 && menu-sub-line < file-menu-items.length: sub-box := Rectangle {
+            width: min(220px, root.width - 16px);
+            height: min(file-sub.list-h, root.height - 16px);
+            x: file-menu.x + file-menu.width - 4px + self.width + 8px <= root.width ? file-menu.x + file-menu.width - 4px : max(8px, file-menu.x - self.width + 4px);
+            y: max(8px, min(file-menu.y + 4px + file-menu-items[menu-sub-line].top + file-menu.viewport-y - 4px, root.height - 8px - self.height));
+            file-sub := MenuPanel {
+                width: parent.width;
+                height: parent.height;
+                items: menu-sub-items;
+                line-focus: menu-sub-focus;
+                compact: compact;
+                surface: surface; hairline: hairline; divider: divider; selected: selected; ink: text; muted: muted; danger: danger;
+                picked(i) => { root.menu-sub-pick(i); }
+                hovered(i, over) => { root.menu-hovered(1, i, over); }
+            }
+            if menu-sub2-line >= 0 && menu-sub2-line < menu-sub-items.length: file-sub2 := MenuPanel {
+                width: min(220px, root.width - 16px);
+                height: min(self.list-h, root.height - 16px);
+                property <length> abs-x: sub-box.x + sub-box.width - 4px + self.width + 8px <= root.width ? sub-box.x + sub-box.width - 4px : max(8px, sub-box.x - self.width + 4px);
+                property <length> abs-y: max(8px, min(sub-box.y + 4px + menu-sub-items[menu-sub2-line].top + file-sub.viewport-y - 4px, root.height - 8px - self.height));
+                x: abs-x - sub-box.x;
+                y: abs-y - sub-box.y;
+                items: menu-sub2-items;
+                line-focus: menu-sub2-focus;
+                compact: compact;
+                surface: surface; hairline: hairline; divider: divider; selected: selected; ink: text; muted: muted; danger: danger;
+                picked(i) => { root.menu-sub2-pick(i); }
+                hovered(i, over) => { root.menu-hovered(2, i, over); }
+            }
         }
         property <int> tip-line: menu-tip-line >= 0 ? menu-tip-line : menu-hover;
         property <length> line-h: compact ? 24px : 28px;

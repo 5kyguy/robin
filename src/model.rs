@@ -324,6 +324,24 @@ impl Listing {
         }
     }
 
+    /// Ctrl+A: everything the view shows (hidden items and search misses
+    /// stay out). The cursor goes to the first item.
+    pub fn select_all(&mut self) {
+        let names: Vec<OsString> = self.view().iter().map(|e| e.name.clone()).collect();
+        self.anchor = names.first().cloned();
+        self.cursor = names.first().cloned();
+        self.selection = names.into_iter().collect();
+    }
+
+    pub fn folders_first(&self) -> bool {
+        self.folders_first
+    }
+
+    pub fn set_folders_first(&mut self, on: bool) {
+        self.folders_first = on;
+        self.stale();
+    }
+
     pub fn clear_selection(&mut self) {
         self.selection.clear();
         self.cursor = None;

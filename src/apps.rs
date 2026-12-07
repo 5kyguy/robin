@@ -39,11 +39,11 @@ pub struct AppDirs {
     pub config_dirs: Vec<PathBuf>,
     /// Locale names to prefer for `Name[xx_YY]`, most specific first.
     pub locales: Vec<String>,
-    /// The terminal that wraps `Terminal=true` apps, and later opens a
-    /// terminal here from the background menu: `$TERMINAL` if it is set
-    /// and installed, else `xdg-terminal-exec` if that is on `PATH`.
+    /// The terminal that wraps `Terminal=true` apps, from the shared
+    /// lookup in [`crate::terminal`]: `$TERMINAL` (which may include
+    /// arguments) if it is set and installed, else `xdg-terminal-exec`.
     /// `None` means the row reads [`NO_TERMINAL`].
-    pub terminal: Option<OsString>,
+    pub terminal: Option<Vec<OsString>>,
 }
 
 impl AppDirs {
@@ -85,7 +85,7 @@ impl AppDirs {
             config_home: abs(get("XDG_CONFIG_HOME")).or_else(|| under(".config")),
             config_dirs: list(get("XDG_CONFIG_DIRS"), &["/etc/xdg"]),
             locales: locale_candidates(&names),
-            terminal: find_terminal(&get),
+            terminal: crate::terminal::find_with(get("TERMINAL"), get("PATH").as_deref()),
         }
     }
 
@@ -289,19 +289,6 @@ fn tryexec_ok(try_exec: Option<&str>) -> bool {
 /// Why a terminal app (or "Open terminal here") can't run.
 pub const NO_TERMINAL: &str = "No terminal found";
 
-/// The same terminal lookup the background menu will use: `$TERMINAL`
-/// if it is set and installed, else `xdg-terminal-exec` if that is on
-/// `PATH`, else none.
-pub fn find_terminal(get: impl Fn(&str) -> Option<OsString>) -> Option<OsString> {
-    if let Some(t) = get("TERMINAL").filter(|v| !v.is_empty()) {
-        if command_exists(&t, get("PATH").as_deref()) {
-            return Some(t);
-        }
-    }
-    let xdg = OsString::from("xdg-terminal-exec");
-    command_exists(&xdg, get("PATH").as_deref()).then_some(xdg)
-}
-
 /// `prog` is an absolute path, or a name looked up in `path` (`PATH`).
 fn command_exists(prog: &OsStr, path: Option<&OsStr>) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -317,10 +304,10 @@ fn command_exists(prog: &OsStr, path: Option<&OsStr>) -> bool {
 
 /// The argv prefix that opens `app` in `terminal`. `xdg-terminal-exec`
 /// takes the command as its arguments; any other `$TERMINAL` is invoked
-/// with `-e`.
-pub fn terminal_argv(terminal: &OsStr, app: &[OsString]) -> Vec<OsString> {
-    let mut out = vec![terminal.to_os_string()];
-    if terminal != "xdg-terminal-exec" {
+/// with `-e`, after any arguments `$TERMINAL` already carried.
+pub fn terminal_argv(terminal: &[OsString], app: &[OsString]) -> Vec<OsString> {
+    let mut out = terminal.to_vec();
+    if terminal.first().is_none_or(|p| p != "xdg-terminal-exec") {
         out.push("-e".into());
     }
     out.extend_from_slice(app);
@@ -501,7 +488,7 @@ impl std::fmt::Display for ExecError {
 pub fn exec_argv(
     app: &App,
     files: &[PathBuf],
-    terminal: Option<&OsStr>,
+    terminal: Option<&[OsString]>,
 ) -> Result<Vec<OsString>, ExecError> {
     let words = split_exec(&app.exec)?;
     // A field code is never the program: `Exec=%f` would run the file.
@@ -516,8 +503,8 @@ pub fn exec_argv(
         let Some(term) = terminal.filter(|t| !t.is_empty()) else {
             return Err(ExecError(NO_TERMINAL.to_string()));
         };
-        out.push(term.to_os_string());
-        if term != "xdg-terminal-exec" {
+        out.extend(term.iter().cloned());
+        if term.first().is_none_or(|p| p != "xdg-terminal-exec") {
             out.push("-e".into());
         }
     }
@@ -1138,7 +1125,7 @@ pub struct Chooser {
     pub choices: Vec<Choice>,
     pub recommended: usize,
     /// The terminal that wraps `Terminal=true` apps, if any.
-    pub terminal: Option<OsString>,
+    pub terminal: Option<Vec<OsString>>,
 }
 
 /// A line of the list: a section header or an app (index into
@@ -1305,7 +1292,6 @@ pub fn preferred_argv(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -1517,16 +1503,35 @@ mod tests {
                 exec_argv(
                     &vim,
                     &files(&["/p/a.txt"]),
-                    Some(OsStr::new("xdg-terminal-exec"))
+                    Some(&[OsString::from("xdg-terminal-exec")][..])
                 )
                 .unwrap()
             ),
             ["xdg-terminal-exec", "vim", "/p/a.txt"]
         );
         assert_eq!(
-            strs(exec_argv(&vim, &files(&["/p/a.txt"]), Some(OsStr::new("kitty"))).unwrap()),
+            strs(
+                exec_argv(
+                    &vim,
+                    &files(&["/p/a.txt"]),
+                    Some(&[OsString::from("kitty")][..])
+                )
+                .unwrap()
+            ),
             ["kitty", "-e", "vim", "/p/a.txt"],
             "$TERMINAL is invoked with -e"
+        );
+        assert_eq!(
+            strs(
+                exec_argv(
+                    &vim,
+                    &files(&["/p/a.txt"]),
+                    Some(&[OsString::from("kitty"), OsString::from("--single-instance")][..]),
+                )
+                .unwrap()
+            ),
+            ["kitty", "--single-instance", "-e", "vim", "/p/a.txt"],
+            "a $TERMINAL with arguments keeps them and still gets -e"
         );
         assert_eq!(
             exec_argv(&vim, &files(&["/p/a.txt"]), None).unwrap_err().0,
@@ -2271,46 +2276,50 @@ mod tests {
         bin(&t, "kitty");
         bin(&t, "xdg-terminal-exec");
         let path = t.0.join("bin");
-        let get = |term: Option<&str>, path: &Path| {
-            let path = path.as_os_str().to_os_string();
-            let term = term.map(OsString::from);
-            move |k: &str| match k {
-                "TERMINAL" => term.clone(),
-                "PATH" => Some(path.clone()),
-                _ => None,
-            }
+        let find = |term: Option<&str>, path: &Path| {
+            crate::terminal::find_with(term.map(OsString::from), Some(path.as_os_str()))
         };
         assert_eq!(
-            find_terminal(get(Some("kitty"), &path)),
-            Some("kitty".into()),
+            find(Some("kitty"), &path).unwrap(),
+            ["kitty"],
             "$TERMINAL wins when it is installed"
         );
         assert_eq!(
-            find_terminal(get(None, &path)),
-            Some("xdg-terminal-exec".into()),
+            find(None, &path).unwrap(),
+            ["xdg-terminal-exec"],
             "else xdg-terminal-exec"
         );
         assert_eq!(
-            find_terminal(get(Some("missing-term"), &path)),
-            Some("xdg-terminal-exec".into()),
+            find(Some("missing-term"), &path).unwrap(),
+            ["xdg-terminal-exec"],
             "a missing $TERMINAL falls through"
         );
-        assert!(find_terminal(get(None, &t.0.join("empty"))).is_none());
+        assert_eq!(
+            find(Some("kitty --single-instance"), &path).unwrap(),
+            ["kitty", "--single-instance"],
+            "arguments in $TERMINAL are kept"
+        );
+        assert!(find(None, &t.0.join("empty")).is_none());
         let kitty = path.join("kitty");
         let abs = kitty.as_os_str().to_os_string();
-        let get_abs = |k: &str| match k {
-            "TERMINAL" => Some(abs.clone()),
-            "PATH" => None,
-            _ => None,
-        };
-        assert_eq!(find_terminal(get_abs), Some(abs));
         assert_eq!(
-            terminal_argv(OsStr::new("kitty"), &["vim".into(), "a".into()]),
+            crate::terminal::find_with(Some(abs.clone()), None).unwrap(),
+            [abs]
+        );
+        let kitty = [OsString::from("kitty")];
+        assert_eq!(
+            terminal_argv(&kitty, &["vim".into(), "a".into()]),
             ["kitty", "-e", "vim", "a"]
         );
+        let xdg = [OsString::from("xdg-terminal-exec")];
         assert_eq!(
-            terminal_argv(OsStr::new("xdg-terminal-exec"), &["vim".into()]),
+            terminal_argv(&xdg, &["vim".into()]),
             ["xdg-terminal-exec", "vim"]
+        );
+        let with_args = [OsString::from("kitty"), OsString::from("--single-instance")];
+        assert_eq!(
+            terminal_argv(&with_args, &["vim".into()]),
+            ["kitty", "--single-instance", "-e", "vim"]
         );
     }
 
@@ -2331,7 +2340,7 @@ mod tests {
             .expect("terminal apps stay in the list");
         assert_eq!(none.choices[at].off.as_deref(), Some(NO_TERMINAL));
         assert!(none.argv(at).is_err());
-        dirs.terminal = Some("xdg-terminal-exec".into());
+        dirs.terminal = Some(vec!["xdg-terminal-exec".into()]);
         let ok = Chooser::build(&dirs, &txt);
         let at = ok.choices.iter().position(|c| c.app.name == "Vim").unwrap();
         assert!(ok.choices[at].off.is_none());
@@ -2357,7 +2366,7 @@ mod tests {
             saved_default_argv(&dirs, &txt).is_none(),
             "the cheap path doesn't launch it"
         );
-        dirs.terminal = Some("kitty".into());
+        dirs.terminal = Some(vec!["kitty".into()]);
         let argv = strs(preferred_argv(&dirs, &txt).unwrap().unwrap());
         assert_eq!(argv[..3], ["kitty", "-e", "vim"]);
     }
