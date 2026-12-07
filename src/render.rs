@@ -56,6 +56,15 @@ pub fn scripted(view: &str) -> bool {
             | "view-pan"
             | "view-wake"
             | "view-strip-video"
+            | "view-slideshow"
+            | "view-slideshow-controls"
+            | "view-slideshow-paused"
+            | "view-slideshow-interval"
+            | "view-slideshow-end"
+            | "view-info-exif"
+            | "view-info-location-shown"
+            | "view-info-exif-partial"
+            | "view-info-no-exif"
             | "stats-real"
             | "stats-scanning"
             | "stats-scanning-first"
@@ -1216,6 +1225,7 @@ fn paint_in(
             seed_strip_videos(home)?;
         }
         seed_media(view, home)?;
+        seed_photos(&home.join("Pictures"))?;
         crate::fixture::freeze_times(root, FIXTURE_MTIME)?;
     }
     let mut mounts = crate::mounts::FixtureMounts::load(&crate::fixture::mounts_dir(root))?;
@@ -1448,6 +1458,7 @@ fn paint_in(
             app::script_transport("seek", (24.5 / 96.0) as f32);
             app::land_playback(|t| t.paused && t.pos > 24.0);
         }
+        v if v.starts_with("view-slideshow") || v.starts_with("view-info-") => photo_scene(&ui, v)?,
         "trash-empty-confirm" => ui.invoke_trash_empty(),
         // The sidebar's Statistics row; the scan lands like any read.
         "stats-real" => {
@@ -1917,6 +1928,117 @@ fn seed_media(view: &str, home: &Path) -> Result<()> {
             crate::player::Positions::load(crate::player::Positions::path(env.cache_dir()));
         saved.set(&clip, 134.0, CLIP_SECS);
     }
+    Ok(())
+}
+
+/// The photo the EXIF scenes open from the phone: stored on its side
+/// with Orientation 6, so it only looks right if the viewer turns it.
+pub const PHONE_PHOTO: &str = "PXL_20261102_091244.jpg";
+
+/// Give the viewer scenes real EXIF: the Canon set (camera, lens,
+/// exposure, flash, GPS) on dune-sunset-0412.jpg, and a sideways phone
+/// photo with no lens or location.
+fn seed_photos(pictures: &Path) -> Result<()> {
+    use crate::photo::fixture::{jpeg_with, Exif};
+    let io = |p: &Path, e| crate::Error::io(p, e);
+    let dune = pictures.join("dune-sunset-0412.jpg");
+    let bytes = std::fs::read(&dune).map_err(|e| io(&dune, e))?;
+    std::fs::write(&dune, jpeg_with(&bytes, &Exif::canon())).map_err(|e| io(&dune, e))?;
+    let src = pictures.join("dune-sunset-0413.jpg");
+    let upright =
+        image::open(&src).map_err(|e| crate::Error::Message(format!("{}: {e}", src.display())))?;
+    let mut stored = std::io::Cursor::new(Vec::new());
+    upright
+        .rotate270()
+        .write_to(&mut stored, image::ImageFormat::Jpeg)
+        .map_err(|e| crate::Error::Message(format!("encode: {e}")))?;
+    let phone = Exif {
+        orientation: Some(6),
+        ..Exif::phone()
+    };
+    let at = pictures.join(PHONE_PHOTO);
+    std::fs::write(&at, jpeg_with(stored.get_ref(), &phone)).map_err(|e| io(&at, e))?;
+    Ok(())
+}
+
+/// The slideshow and EXIF scenes: open a photo, then drive the show or
+/// the info panel as a person would, checking what each frame claims.
+fn photo_scene(ui: &AppWindow, view: &str) -> Result<()> {
+    let fail = |what: String| Err(crate::Error::Message(format!("{view}: {what}")));
+    let start = match view {
+        "view-info-exif-partial" => PHONE_PHOTO,
+        "view-info-no-exif" => "speeder-frame.png",
+        _ => "dune-sunset-0412.jpg",
+    };
+    select_row(ui, start);
+    type_keys(ui, "\n");
+    app::land_reads();
+    if view.starts_with("view-info-") {
+        type_keys(ui, "i");
+        app::land_reads();
+        use slint::Model;
+        let camera: Vec<String> = ui
+            .get_view_camera()
+            .iter()
+            .map(|f| f.key.to_string())
+            .collect();
+        let want: &[&str] = match view {
+            "view-info-exif-partial" => &["Camera", "Exposure", "Focal", "Taken"],
+            "view-info-no-exif" => &[],
+            _ => &["Camera", "Lens", "Exposure", "Focal", "Flash", "Taken"],
+        };
+        if camera != want {
+            return fail(format!("CAMERA rows {camera:?}"));
+        }
+        if view == "view-info-exif-partial" && ui.get_view_px_w() <= ui.get_view_px_h() {
+            return fail("the sideways phone photo wasn't turned upright".into());
+        }
+        if view == "view-info-location-shown" {
+            ui.invoke_view_location_reveal();
+            app::land_reads();
+            let rows: Vec<String> = ui
+                .get_view_location()
+                .iter()
+                .map(|f| f.value.to_string())
+                .collect();
+            if rows != ["23.0225° N, 72.5714° E", "53 m"] {
+                return fail(format!("LOCATION {rows:?}"));
+            }
+        } else if ui.get_view_location().row_count() != 0 {
+            return fail("coordinates shown before the eye was clicked".into());
+        }
+        return Ok(());
+    }
+    type_keys(ui, "s");
+    app::land_reads();
+    // The hairline runs off the clock; frames pin it at 40%.
+    ui.set_view_show_fixed(0.4);
+    if !ui.get_view_show_on() || ui.get_view_chrome() {
+        return fail("S didn't start the show with the chrome hidden".into());
+    }
+    match view {
+        "view-slideshow-controls" => ui.invoke_view_wake(),
+        "view-slideshow-paused" => type_keys(ui, " "),
+        "view-slideshow-interval" => {
+            ui.invoke_view_wake();
+            ui.invoke_view_show("picker".into());
+        }
+        "view-slideshow-end" => {
+            // Run every slide's time out: it stops on the last still.
+            for _ in 0..32 {
+                if !ui.get_view_show_on() {
+                    break;
+                }
+                app::script_show_tick();
+                app::land_reads();
+            }
+            if ui.get_view_show_on() || !ui.get_view_show_ended() || !ui.get_view_chrome() {
+                return fail("the show didn't end with the chrome and the toast".into());
+            }
+        }
+        _ => {}
+    }
+    app::land_reads();
     Ok(())
 }
 

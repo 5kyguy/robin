@@ -21,6 +21,7 @@ slint = { version = "=1.17.1", features = ["unstable-winit-030"] }
 thiserror = "2"
 zbus = "5"
 notify = { version = "8", default-features = false }
+kamadak-exif = "0.6"
 unicode-segmentation = "1.13.3"
 unicode-width = "0.2.3"
 unicode-normalization = "0.1.26"

@@ -64,13 +64,16 @@ fn limits() -> image::Limits {
     l
 }
 
-/// Decode the whole picture at `path`, within [`limits`].
-pub fn full(path: &Path) -> Result<RgbaImage, Why> {
+/// Decode the whole picture at `path`, within [`limits`], turned upright
+/// by its EXIF orientation, with what its EXIF says for the info panel.
+pub fn full(path: &Path) -> Result<(RgbaImage, crate::photo::Photo), Why> {
     if crate::viewer::media(path) == Some(crate::viewer::Media::Video) {
         return Err(Why::Video);
     }
     let file = open_regular(path)?;
-    decode_reader(BufReader::new(file), None)
+    let img = decode_reader(BufReader::new(file), None)?;
+    let photo = crate::photo::read(path);
+    Ok((crate::photo::upright(img, photo.orientation), photo))
 }
 
 /// A tile-sized picture (longest side `side`), never decoded at full
@@ -88,15 +91,21 @@ pub fn tile(path: &Path, side: u32, cache: Option<&Path>) -> Result<RgbaImage, W
     let mut magic = [0u8; 3];
     let is_jpeg = file.read_exact(&mut magic).is_ok() && magic == [0xff, 0xd8, 0xff];
     file.seek(SeekFrom::Start(0)).map_err(|_| Why::Unreadable)?;
-    if is_jpeg {
-        return scaled_jpeg(file, side);
-    }
-    decode_reader(file, Some(side))
+    let img = if is_jpeg {
+        scaled_jpeg(file, side)?
+    } else {
+        decode_reader(file, Some(side))?
+    };
+    // Cached thumbnails are stored upright already; the source isn't.
+    let orientation = crate::photo::read(path).orientation;
+    Ok(crate::photo::upright(img, orientation))
 }
 
 /// The freedesktop thumbnail for `path`, if one is already on disk
 /// (written by Robin's grid or another file manager), and only while its
-/// Thumb::MTime stamp still matches the file.
+/// Thumb::MTime stamp still matches the file. An old Robin thumbnail
+/// (no upright marker) of a photo whose EXIF Orientation is not upright
+/// is treated as stale, so a sideways cache entry is rebuilt once.
 pub fn cached_thumbnail(path: &Path, cache: &Path) -> Option<PathBuf> {
     let name = crate::thumbs::cache_name(&crate::thumbs::file_uri(path));
     let mtime = std::fs::metadata(path)
@@ -109,22 +118,25 @@ pub fn cached_thumbnail(path: &Path, cache: &Path) -> Option<PathBuf> {
     ["normal", "large", "x-large", "xx-large"]
         .iter()
         .map(|size| cache.join("thumbnails").join(size).join(&name))
-        .find(|p| p.is_file() && thumb_mtime(p) == Some(mtime))
+        .find(|p| p.is_file() && thumb_is_fresh(p, path, mtime))
 }
 
-/// The source mtime a freedesktop thumbnail was made from (`Thumb::MTime`).
-/// A thumbnail without it, or with another time, is stale and ignored.
-fn thumb_mtime(png_path: &Path) -> Option<u64> {
-    let file = std::fs::File::open(png_path).ok()?;
-    let reader = png::Decoder::new(std::io::BufReader::new(file))
-        .read_info()
-        .ok()?;
-    reader
-        .info()
-        .uncompressed_latin1_text
-        .iter()
-        .find(|t| t.keyword == "Thumb::MTime")
-        .and_then(|t| t.text.trim().parse().ok())
+/// A cached thumbnail is fresh when its `Thumb::MTime` matches, and it
+/// is not an unmarked Robin thumbnail of a rotated photo.
+fn thumb_is_fresh(png_path: &Path, source: &Path, mtime: u64) -> bool {
+    let Some(stamp) = crate::thumbs::stamp(png_path) else {
+        return false;
+    };
+    if stamp.mtime != Some(mtime) {
+        return false;
+    }
+    if stamp.upright {
+        return true;
+    }
+    if stamp.robins && crate::photo::read(source).orientation != 1 {
+        return false;
+    }
+    true
 }
 
 fn decode_reader<R: std::io::BufRead + Seek>(r: R, tile: Option<u32>) -> Result<RgbaImage, Why> {
@@ -332,11 +344,55 @@ mod tests {
     }
 
     #[test]
+    fn sideways_phone_photos_come_up_upright_in_the_viewer_and_tiles() {
+        use crate::photo::fixture::{jpeg_with, plain_jpeg, Exif};
+        let dir = tmp("orient");
+        // Stored 64x32 with red on the left; orientation 6 asks for a
+        // quarter turn clockwise, so upright it is 32x64, red on top.
+        let path = dir.join("sideways.jpg");
+        let exif = Exif {
+            orientation: Some(6),
+            ..Exif::phone()
+        };
+        std::fs::write(&path, jpeg_with(&plain_jpeg(64, 32), &exif)).unwrap();
+        let (img, photo) = full(&path).unwrap();
+        assert_eq!(photo.orientation, 6);
+        assert_eq!(img.dimensions(), (32, 64));
+        let top = img.get_pixel(16, 2).0;
+        let bottom = img.get_pixel(16, 61).0;
+        assert!(top[0] > 200 && bottom[2] > 200, "{top:?} {bottom:?}");
+        let t = tile(&path, 16, None).unwrap();
+        assert_eq!(t.dimensions(), (8, 16), "tiles turn too");
+        assert!(t.get_pixel(4, 0).0[0] > 150);
+        // A cached thumbnail is already upright and used as it is.
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broken_exif_never_stops_a_picture_from_showing() {
+        use crate::photo::fixture::plain_jpeg;
+        let dir = tmp("badexif");
+        let jpeg = plain_jpeg(20, 10);
+        // An APP1 "Exif" segment whose TIFF data is garbage.
+        let mut bad = jpeg[..2].to_vec();
+        bad.extend_from_slice(&[0xff, 0xe1, 0x00, 0x10]);
+        bad.extend_from_slice(b"Exif\0\0II*\0\xff\xff\xff\x7f");
+        bad.extend_from_slice(&jpeg[2..]);
+        let path = dir.join("bad.jpg");
+        std::fs::write(&path, &bad).unwrap();
+        let (img, photo) = full(&path).unwrap();
+        assert_eq!(img.dimensions(), (20, 10));
+        assert_eq!(photo, crate::photo::Photo::default());
+        assert_eq!(tile(&path, 10, None).unwrap().dimensions(), (10, 5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn cmyk_jpeg_tiles_match_the_full_picture() {
         let dir = tmp("cmyk");
         let path = dir.join("print.jpg");
         std::fs::write(&path, include_bytes!("testdata/cmyk.jpg")).unwrap();
-        let full = full(&path).unwrap();
+        let full = full(&path).unwrap().0;
         let tile = tile(&path, 64, None).unwrap();
         assert_eq!(tile.dimensions(), (64, 48));
         // Left half blue, right half red, in both.
@@ -386,6 +442,108 @@ mod tests {
         );
         stamp(real);
         assert_eq!(tile(&clip, 72, Some(&dir)).unwrap().width(), 72);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_robin_thumbs_of_rotated_photos_are_rebuilt_and_upright_ones_are_kept() {
+        use crate::photo::fixture::{jpeg_with, plain_jpeg, Exif};
+        use crate::thumbs::{
+            stamp, store_image_file, store_rgba_unmarked, ThumbRequest, ThumbSize,
+        };
+        let dir = tmp("thumb-upright");
+        let cache = dir.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        // 64×32, red on the left. Orientation 6 turns it to 32×64, red on top.
+        let sideways = dir.join("sideways.jpg");
+        std::fs::write(
+            &sideways,
+            jpeg_with(
+                &plain_jpeg(64, 32),
+                &Exif {
+                    orientation: Some(6),
+                    ..Exif::phone()
+                },
+            ),
+        )
+        .unwrap();
+        let upright = dir.join("upright.jpg");
+        std::fs::write(
+            &upright,
+            jpeg_with(
+                &plain_jpeg(64, 32),
+                &Exif {
+                    orientation: Some(1),
+                    ..Exif::default()
+                },
+            ),
+        )
+        .unwrap();
+
+        let rgba = image::RgbaImage::from_fn(16, 8, |x, _| {
+            image::Rgba(if x < 4 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            })
+        });
+        let store_old = |source: &std::path::Path| {
+            let mtime = std::fs::metadata(source).unwrap().modified().unwrap();
+            store_rgba_unmarked(
+                &ThumbRequest {
+                    source,
+                    cache_home: &cache,
+                    size: ThumbSize::Normal,
+                    mtime,
+                },
+                rgba.as_raw(),
+                rgba.width(),
+                rgba.height(),
+            )
+            .unwrap()
+        };
+        let old_side = store_old(&sideways);
+        let old_up = store_old(&upright);
+        assert!(!stamp(&old_side.path).unwrap().upright);
+        assert!(
+            cached_thumbnail(&sideways, &cache).is_none(),
+            "old Robin thumb of a rotated photo is stale"
+        );
+        let rebuilt = tile(&sideways, 16, Some(&cache)).unwrap();
+        assert_eq!(
+            rebuilt.dimensions(),
+            (8, 16),
+            "decoded upright, not the cache"
+        );
+        assert!(rebuilt.get_pixel(4, 0).0[0] > 150, "red on top");
+
+        assert_eq!(
+            cached_thumbnail(&upright, &cache).as_deref(),
+            Some(old_up.path.as_path()),
+            "old Robin thumb of an upright photo is kept"
+        );
+        let kept = tile(&upright, 16, Some(&cache)).unwrap();
+        assert_eq!(kept.dimensions(), (16, 8), "uses the cached size");
+        assert!(kept.get_pixel(1, 4).0[0] > 150, "red still on the left");
+
+        // A newly written thumb is marked upright and used for a rotated photo.
+        let mtime = std::fs::metadata(&sideways).unwrap().modified().unwrap();
+        let fresh = store_image_file(&ThumbRequest {
+            source: &sideways,
+            cache_home: &cache,
+            size: ThumbSize::Normal,
+            mtime,
+        })
+        .unwrap();
+        assert!(stamp(&fresh.path).unwrap().upright);
+        assert_eq!(
+            cached_thumbnail(&sideways, &cache).as_deref(),
+            Some(fresh.path.as_path())
+        );
+        assert_eq!(
+            tile(&sideways, 256, Some(&cache)).unwrap().dimensions(),
+            (fresh.width, fresh.height)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

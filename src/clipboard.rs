@@ -107,6 +107,15 @@ pub fn paths_toast(outcome: &Outcome, n: usize) -> (&'static str, String) {
     }
 }
 
+/// The toast for copying a photo's coordinates.
+pub fn location_toast(outcome: &Outcome) -> (&'static str, String) {
+    match outcome {
+        Outcome::Copied => ("", "Copied location".into()),
+        Outcome::Failed(why) => ("danger", format!("Couldn't copy the location: {why}")),
+        other => paths_toast(other, 1),
+    }
+}
+
 /// Spawns the helper in its own session (so it outlives Robin and its
 /// terminal), writes the text and closes stdin. The helpers fork a
 /// daemon and exit, or keep running to serve the selection: either a

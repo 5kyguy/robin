@@ -124,6 +124,16 @@ pub fn known(view: &str) -> bool {
             | "viewer-resume"
             | "viewer-info"
             | "viewer-slideshow"
+            | "viewer-slideshow-controls"
+            | "viewer-slideshow-paused"
+            | "viewer-slideshow-interval"
+            | "viewer-slideshow-end"
+            | "slideshow-controls-480"
+            | "viewer-info-exif"
+            | "viewer-info-location-shown"
+            | "viewer-info-exif-partial"
+            | "viewer-info-no-exif"
+            | "viewer-info-exif-480"
             | "shortcuts-viewer"
             | "theme-black-viewer"
             | "stats-overview"
@@ -470,10 +480,19 @@ fn apply_scene(ui: &AppWindow, view: &str) {
             "viewer-resume" => "resume",
             "viewer-info" => "info",
             "viewer-slideshow" => "slideshow",
+            "viewer-slideshow-controls" | "slideshow-controls-480" => "slideshow-controls",
+            "viewer-slideshow-paused" => "slideshow-paused",
+            "viewer-slideshow-interval" => "slideshow-interval",
+            "viewer-slideshow-end" => "slideshow-end",
+            "viewer-info-exif" | "viewer-info-exif-480" => "info-exif",
+            "viewer-info-location-shown" => "info-location-shown",
+            "viewer-info-exif-partial" => "info-exif-partial",
+            "viewer-info-no-exif" => "info-no-exif",
             _ => "",
         }
         .into(),
     );
+    mock_info(ui, view);
     let stats_mode = match view {
         "stats-overview" | "theme-black-stats" => "overview",
         "stats-treemap-drilled" => "drilled",
@@ -502,6 +521,90 @@ fn apply_scene(ui: &AppWindow, view: &str) {
             ui.set_stat_tree_title("LARGEST FOLDERS   ›   Videos".into());
         }
     }
+}
+
+/// The info panel's rows for the viewer-info mocks (DESIGN §5): FILE
+/// always, CAMERA and LOCATION as the photo's EXIF has them, made by the
+/// same formatting the live panel uses.
+fn mock_info(ui: &AppWindow, view: &str) {
+    use crate::photo::{camera_name, exposure_line, focal_line, Location};
+    let facts = |rows: Vec<(String, String)>| -> ModelRc<crate::Fact> {
+        ModelRc::new(Rc::new(VecModel::from(
+            rows.into_iter()
+                .map(|(k, v)| crate::Fact {
+                    key: k.into(),
+                    value: v.into(),
+                })
+                .collect::<Vec<_>>(),
+        )))
+    };
+    let s = |k: &str, v: &str| (k.to_string(), v.to_string());
+    let png = view == "viewer-info-no-exif";
+    let phone = view == "viewer-info-exif-partial";
+    let (name, dims, size) = if png {
+        ("speeder-frame.png", "1920 × 1080", "1.4 MB")
+    } else if phone {
+        ("PXL_20261102_091244.jpg", "4080 × 3072", "3.1 MB")
+    } else {
+        ("dune-sunset-0412.jpg", "6000 × 4000", "6.2 MB")
+    };
+    ui.set_view_name(name.into());
+    ui.set_view_dir("~/Pictures/tatooine-trip".into());
+    ui.set_view_facts(facts(vec![
+        s("Size", size),
+        s("Type", if png { "PNG" } else { "JPEG" }),
+        s("Dimensions", dims),
+        s("Modified", "2026-10-30 15:41"),
+    ]));
+    let camera: Vec<(String, String)> = if png {
+        Vec::new()
+    } else if phone {
+        vec![
+            (
+                "Camera".into(),
+                camera_name(Some("Google".into()), Some("Pixel 8".into())).unwrap_or_default(),
+            ),
+            (
+                "Exposure".into(),
+                exposure_line(Some(1.0 / 120.0), Some(1.7), Some(64)).unwrap_or_default(),
+            ),
+            (
+                "Focal".into(),
+                focal_line(Some(6.9), Some(26)).unwrap_or_default(),
+            ),
+            s("Taken", "2026-11-02 09:12"),
+        ]
+    } else {
+        vec![
+            s("Camera", "Canon EOS R6"),
+            s("Lens", "RF24-105mm F4 L IS USM"),
+            (
+                "Exposure".into(),
+                exposure_line(Some(1.0 / 250.0), Some(4.0), Some(400)).unwrap_or_default(),
+            ),
+            (
+                "Focal".into(),
+                focal_line(Some(50.0), Some(50)).unwrap_or_default(),
+            ),
+            s("Flash", "Fired"),
+            s("Taken", "2026-10-30 15:41"),
+        ]
+    };
+    ui.set_view_camera(facts(camera));
+    let has_location = !png && !phone;
+    let shown = view == "viewer-info-location-shown";
+    ui.set_view_has_location(has_location);
+    ui.set_view_location_shown(shown);
+    let here = Location {
+        lat: 23.0225,
+        lon: 72.5714,
+        alt: Some(53.0),
+    };
+    ui.set_view_location(facts(if has_location && shown {
+        here.rows()
+    } else {
+        Vec::new()
+    }));
 }
 
 /// The hand-filled overview the mock frames show.

@@ -21,6 +21,11 @@ pub const BUDGET: u64 = 256 * 1024 * 1024;
 /// The freedesktop `Software` key Robin stamps on every thumbnail it
 /// writes, so Clear thumbnail cache can tell its own entries apart.
 pub const SOFTWARE: &str = "Robin";
+/// tEXt keyword stamped on thumbnails written after Robin started
+/// applying EXIF Orientation. Older Robin thumbs (Software = Robin,
+/// no this key) of rotated photos are treated as stale once, so the
+/// rest of the cache is left alone.
+pub const UPRIGHT: &str = "Robin::Upright";
 const SIZE_DIRS: [&str; 4] = ["normal", "large", "x-large", "xx-large"];
 
 /// Whether `png` is a thumbnail Robin wrote: its `Software` key says so.
@@ -37,6 +42,34 @@ fn stamped_by_robin(file: fs::File) -> bool {
         .uncompressed_latin1_text
         .iter()
         .any(|t| t.keyword == "Software" && t.text == SOFTWARE)
+}
+
+/// The freedesktop and Robin stamps on a cached thumbnail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub mtime: Option<u64>,
+    pub robins: bool,
+    /// Written after Robin started applying EXIF Orientation.
+    pub upright: bool,
+}
+
+/// Read a thumbnail's text chunks. `None` if the file isn't a readable PNG.
+pub fn stamp(png: &Path) -> Option<Stamp> {
+    let file = fs::File::open(png).ok()?;
+    let reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .ok()?;
+    let texts = &reader.info().uncompressed_latin1_text;
+    Some(Stamp {
+        mtime: texts
+            .iter()
+            .find(|t| t.keyword == "Thumb::MTime")
+            .and_then(|t| t.text.trim().parse().ok()),
+        robins: texts
+            .iter()
+            .any(|t| t.keyword == "Software" && t.text == SOFTWARE),
+        upright: texts.iter().any(|t| t.keyword == UPRIGHT && t.text == "1"),
+    })
 }
 
 /// A cache root Clear thumbnail cache may work in: an absolute, existing
@@ -178,7 +211,40 @@ pub fn store_rgba(
     let dir = req.cache_home.join("thumbnails").join(req.size.dir_name());
     fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
     let path = dir.join(&name);
-    write_png(&path, &scaled, tw, th, &uri, &mtime_string(req.mtime))?;
+    write_png(&path, &scaled, tw, th, &uri, &mtime_string(req.mtime), true)?;
+    touch_index(req.cache_home, &path)?;
+    Ok(Thumbnail {
+        path,
+        width: tw,
+        height: th,
+    })
+}
+
+/// Like [`store_rgba`], but without the upright marker: the shape of a
+/// thumbnail Robin wrote before it applied EXIF Orientation.
+#[cfg(test)]
+pub fn store_rgba_unmarked(
+    req: &ThumbRequest<'_>,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Thumbnail> {
+    let (tw, th) = fit(width, height, req.size.pixels());
+    let scaled = scale_nearest(rgba, width, height, tw, th);
+    let uri = file_uri(req.source);
+    let name = cache_name(&uri);
+    let dir = req.cache_home.join("thumbnails").join(req.size.dir_name());
+    fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+    let path = dir.join(&name);
+    write_png(
+        &path,
+        &scaled,
+        tw,
+        th,
+        &uri,
+        &mtime_string(req.mtime),
+        false,
+    )?;
     touch_index(req.cache_home, &path)?;
     Ok(Thumbnail {
         path,
@@ -190,7 +256,9 @@ pub fn store_rgba(
 pub fn store_image_file(req: &ThumbRequest<'_>) -> Result<Thumbnail> {
     let image = image::open(req.source)
         .map_err(|e| Error::Message(format!("{}: {e}", req.source.display())))?;
-    let rgba = image.to_rgba8();
+    // Stored upright, as the thumbnail spec expects of every writer.
+    let orientation = crate::photo::read(req.source).orientation;
+    let rgba = crate::photo::upright(image.to_rgba8(), orientation);
     store_rgba(req, rgba.as_raw(), rgba.width(), rgba.height())
 }
 
@@ -287,6 +355,7 @@ fn write_png(
     height: u32,
     uri: &str,
     mtime: &str,
+    mark_upright: bool,
 ) -> Result<()> {
     let file = fs::File::create(path).map_err(|e| Error::io(path, e))?;
     let mut encoder = png::Encoder::new(file, width, height);
@@ -304,6 +373,11 @@ fn write_png(
     writer
         .write_text_chunk(&png::text_metadata::TEXtChunk::new("Software", SOFTWARE))
         .map_err(|e| Error::Message(e.to_string()))?;
+    if mark_upright {
+        writer
+            .write_text_chunk(&png::text_metadata::TEXtChunk::new(UPRIGHT, "1"))
+            .map_err(|e| Error::Message(e.to_string()))?;
+    }
     writer
         .write_image_data(rgba)
         .map_err(|e| Error::Message(e.to_string()))?;
@@ -530,6 +604,8 @@ mod tests {
         let bytes = fs::read(&thumb.path).unwrap();
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("Thumb::URI") || bytes.windows(9).any(|w| w == b"Thumb::URI"));
+        let stamped = stamp(&thumb.path).unwrap();
+        assert!(stamped.robins && stamped.upright, "{stamped:?}");
         let _ = fs::remove_dir_all(&root);
     }
 
