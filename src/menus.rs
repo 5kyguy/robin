@@ -323,7 +323,7 @@ const NO_TEMPLATES: &str = "No templates in ~/Templates";
 pub const TICK: &str = "\u{f012c}";
 
 /// The background menu (DESIGN §7), in the item menu's style: New folder ·
-/// New file › (Empty file, Text .md, From template ›) · ─ · Paste · Select
+/// New file › (Empty file, Markdown file, From template ›) · ─ · Paste · Select
 /// all · ─ · View › · Sort by › · Show hidden · ─ · Open terminal here ·
 /// Copy path · Properties. The current choices carry a check mark; lines
 /// the folder can't do are greyed with a reason. Every level's lines have
@@ -360,7 +360,7 @@ pub fn background_menu_for(ctx: &BgCtx, compact: bool) -> Vec<BgNode> {
         sub("󰝒", "New file", ""),
         vec![
             BgNode::leaf(item("󰈔", "Empty file", ""), BgAct::NewEmpty),
-            BgNode::leaf(item("󰍔", "Text .md", ""), BgAct::NewMarkdown),
+            BgNode::leaf(item("󰍔", "Markdown file", ""), BgAct::NewMarkdown),
             from_template,
         ],
     )
@@ -776,7 +776,7 @@ mod tests {
         let new_file = at(&m, "New file");
         assert_eq!(
             names(&new_file.kids).join(" · "),
-            "Empty file · Text .md · From template ›"
+            "Empty file · Markdown file · From template ›"
         );
         assert_eq!(
             names(&at(&new_file.kids, "From template").kids),

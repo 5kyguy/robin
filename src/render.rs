@@ -2477,7 +2477,7 @@ fn menu_keys_scene(ui: &AppWindow, view: &str, size: (u32, u32), home: &Path) ->
             }
             let right = "\u{F703}";
             key(right);
-            // Empty file, Text .md, From template.
+            // Empty file, Markdown file, From template.
             key(down);
             key(down);
             if ui.get_menu_sub_line() != menu_line(ui, "New file")?
