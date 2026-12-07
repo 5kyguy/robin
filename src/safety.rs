@@ -14,6 +14,21 @@ use rustix::io::Errno;
 
 use crate::error::{Error, Result};
 
+#[cfg(test)]
+type ListedHook = Option<Box<dyn FnMut(usize)>>;
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_LISTED: std::cell::RefCell<ListedHook> = std::cell::RefCell::new(None);
+}
+
+/// Test hook called after each directory entry is recorded, so a test
+/// can trip cancel mid-listing.
+#[cfg(test)]
+pub fn on_listed_entry(hook: ListedHook) {
+    AFTER_LISTED.with(|c| *c.borrow_mut() = hook);
+}
+
 /// procfs and sysfs have their own magics. devtmpfs shares `0x01021994` with
 /// tmpfs, so that number alone must not refuse a directory: it would refuse
 /// every tmpfs, including the private `/tmp` a bubblewrap test uses. devtmpfs
@@ -195,6 +210,12 @@ impl DirFd {
     }
 
     pub fn list(&self) -> Result<Vec<Dirent>> {
+        self.list_while(|| true)
+    }
+
+    /// Like [`list`], but `keep_going` is checked every 64 entries so a
+    /// huge folder can be abandoned without finishing the read.
+    pub fn list_while(&self, mut keep_going: impl FnMut() -> bool) -> Result<Vec<Dirent>> {
         let dup = rustix::io::dup(&self.fd).map_err(|e| Error::from_errno(".", e))?;
         let reader = Dir::read_from(dup).map_err(|e| Error::from_errno(".", e))?;
         let mut out = Vec::new();
@@ -225,6 +246,15 @@ impl DirFd {
                 nlink: stat.st_nlink as u64,
                 allocated: (stat.st_blocks as u64).saturating_mul(512),
             });
+            #[cfg(test)]
+            AFTER_LISTED.with(|c| {
+                if let Some(hook) = c.borrow_mut().as_mut() {
+                    hook(out.len());
+                }
+            });
+            if out.len() % 64 == 0 && !keep_going() {
+                break;
+            }
         }
         Ok(out)
     }

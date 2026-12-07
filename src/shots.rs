@@ -181,6 +181,10 @@ pub fn known(view: &str) -> bool {
             | "open-with-empty"
             | "open-with-always"
             | "open-with-480"
+            | "props-folder-counting"
+            | "props-folder-done"
+            | "props-folder-partial"
+            | "props-multi-folders"
             | "copy-path-done"
             | "copy-path-no-tool"
             | "rename-stranded"
@@ -621,10 +625,7 @@ fn mock_info(ui: &AppWindow, view: &str) {
     let facts = |rows: Vec<(String, String)>| -> ModelRc<crate::Fact> {
         ModelRc::new(Rc::new(VecModel::from(
             rows.into_iter()
-                .map(|(k, v)| crate::Fact {
-                    key: k.into(),
-                    value: v.into(),
-                })
+                .map(|(k, v)| crate::app::fact_row(&k, &v))
                 .collect::<Vec<_>>(),
         )))
     };
@@ -1490,13 +1491,14 @@ fn file_menu_scene(ui: &AppWindow, view: &str, size: (u32, u32)) {
         ui.set_overlay("menu-file".into());
     };
     let select = |names: &[&str]| {
-        let rows = ui.get_files();
-        for i in 0..rows.row_count() {
-            if let Some(mut r) = rows.row_data(i) {
-                r.selected = names.contains(&r.name.as_str());
-                r.hovered = false;
-                rows.set_row_data(i, r);
-            }
+        let mut rows = files(false);
+        for r in &mut rows {
+            r.selected = names.contains(&r.name.as_str());
+            r.hovered = false;
+        }
+        ui.set_files(ModelRc::new(Rc::new(VecModel::from(rows))));
+        if names.len() > 1 {
+            ui.set_status_left(format!("15 items · 1 hidden · {} selected", names.len()).into());
         }
     };
     let index = |name: &str| {
@@ -1709,15 +1711,105 @@ fn file_menu_scene(ui: &AppWindow, view: &str, size: (u32, u32)) {
                 ("Modified", "2026-10-31 15:30"),
                 ("Permissions", "-rw-r--r--"),
             ]
-            .map(|(k, v)| crate::Fact {
-                key: k.into(),
-                value: v.into(),
-            });
+            .map(|(k, v)| crate::app::fact_row(k, v));
             ui.set_props_facts(ModelRc::new(Rc::new(VecModel::from(facts.to_vec()))));
             ui.set_overlay("properties".into());
         }
+        "props-folder-counting"
+        | "props-folder-done"
+        | "props-folder-partial"
+        | "props-multi-folders" => folder_size_scene(ui, view),
         _ => {}
     }
+}
+
+/// Properties of a folder (or several), mid-count, done, or partial.
+fn folder_size_scene(ui: &AppWindow, view: &str) {
+    let select = |names: &[&str]| {
+        let mut rows = files(false);
+        for r in &mut rows {
+            r.selected = names.contains(&r.name.as_str());
+            r.hovered = false;
+        }
+        ui.set_files(ModelRc::new(Rc::new(VecModel::from(rows))));
+        if names.len() > 1 {
+            ui.set_status_left(format!("15 items · 1 hidden · {} selected", names.len()).into());
+        }
+    };
+    let fact = |key: &str, value: &str, suffix: &str, dim: bool, tip: &str| crate::Fact {
+        key: key.into(),
+        value: value.into(),
+        suffix: suffix.into(),
+        dim,
+        tip: tip.into(),
+    };
+    let multi = view == "props-multi-folders";
+    if multi {
+        select(&["raw-exports", "tatooine-trip"]);
+        ui.set_props_title("2 items".into());
+        ui.set_props_glyph("󰉋".into());
+        ui.set_props_facts(ModelRc::new(Rc::new(VecModel::from(vec![
+            fact("Kind", "2 folders", "", false, ""),
+            fact("Size", "4.8 GB (4 812 345 678 bytes)", "", false, ""),
+            fact("Contents", "10 211 files, 2 197 folders", "", false, ""),
+            fact("Location", "~/Pictures", "", false, ""),
+            fact("Modified", "newest 2026-10-31 15:30", "", false, ""),
+            fact("Permissions", "Mixed", "", false, ""),
+        ]))));
+    } else {
+        select(&["tatooine-trip"]);
+        ui.set_props_title("tatooine-trip".into());
+        ui.set_props_glyph("󰉋".into());
+        let mut rows = vec![fact("Kind", "Folder", "", false, "")];
+        match view {
+            "props-folder-counting" => {
+                rows.push(fact("Size", "1.2 GB · 3 412 items", "Counting…", false, ""));
+            }
+            "props-folder-done" => {
+                rows.push(fact("Size", "4.8 GB (4 812 345 678 bytes)", "", false, ""));
+                rows.push(fact(
+                    "Contents",
+                    "10 211 files, 2 197 folders",
+                    "",
+                    false,
+                    "",
+                ));
+            }
+            _ => {
+                rows.push(fact("Size", "At least 4.8 GB", "", false, ""));
+                rows.push(fact(
+                    "Contents",
+                    "10 211 files, 2 197 folders",
+                    "",
+                    false,
+                    "",
+                ));
+                rows.push(fact(
+                    "",
+                    "3 folders couldn't be read",
+                    "",
+                    true,
+                    "~/Pictures/tatooine-trip/private
+~/Pictures/tatooine-trip/cache
+~/Pictures/tatooine-trip/.thumbnails",
+                ));
+            }
+        }
+        rows.extend([
+            fact("Location", "~/Pictures", "", false, ""),
+            fact("Modified", "2026-10-31 15:30", "", false, ""),
+            fact("Permissions", "drwxr-xr-x", "", false, ""),
+        ]);
+        ui.set_props_facts(ModelRc::new(Rc::new(VecModel::from(rows))));
+        if view == "props-folder-partial" {
+            // Show the tooltip so the frame documents the path list.
+            ui.set_props_tip_line(3);
+        }
+    }
+    // apply_scene sets this from an unrelated refusal; keep the ring off
+    // so these frames match the real ones (no keyboard focus yet).
+    ui.set_dialog_focus(-1);
+    ui.set_overlay("properties".into());
 }
 
 fn set_menu(ui: &AppWindow, items: Vec<crate::MenuItem>) {
