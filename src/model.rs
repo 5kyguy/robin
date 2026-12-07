@@ -288,6 +288,14 @@ impl Listing {
         self.cursor = Some(name);
     }
 
+    /// Put the keyboard cursor on `name` without touching the selection;
+    /// a name that isn't in the view is ignored.
+    pub fn set_cursor(&mut self, name: &OsString) {
+        if self.view().iter().any(|e| &e.name == name) {
+            self.cursor = Some(name.clone());
+        }
+    }
+
     /// Ctrl+click: add or remove one name; it becomes the anchor.
     pub fn toggle(&mut self, name: OsString) {
         if !self.selection.remove(&name) {

@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -83,17 +83,34 @@ impl Dialog {
         }
     }
 
-    fn buttons(&self) -> i32 {
+    /// The stops Tab walks, in reading order (DESIGN §4): a checkbox above
+    /// the buttons comes first, then the buttons left to right. Stops that
+    /// aren't there (a Replace that can't replace) are left out.
+    pub fn tab_order(&self) -> Vec<i32> {
         match self {
+            Dialog::Trash(_) => vec![2, 0, 1],
+            Dialog::Conflict { ask, .. } => {
+                let mut order = vec![4, 0, 1, 2];
+                if ask.prompt.can_replace() {
+                    order.push(3);
+                }
+                order
+            }
             Dialog::Refused {
                 can_copy: false, ..
-            } => 1,
-            Dialog::Conflict { .. } => 5,
-            Dialog::Properties(_) => 1,
-            // Cancel, Move to Trash, and the "Don't ask again" box.
-            Dialog::Trash(_) => 3,
-            _ => 2,
+            }
+            | Dialog::Properties(_) => vec![0],
+            _ => vec![0, 1],
         }
+    }
+
+    /// Whether stop `at` is a checkbox. Enter doesn't press one: it
+    /// presses the default button.
+    fn is_checkbox(&self, at: i32) -> bool {
+        matches!(
+            (self, at),
+            (Dialog::Trash(_), 2) | (Dialog::Conflict { .. }, 4)
+        )
     }
 
     /// The button Enter presses when the dialog opens. Delete starts on
@@ -158,6 +175,11 @@ pub enum Action {
     RenameUi,
     /// Put these paths on the clipboard, one per line.
     CopyPaths(Vec<PathBuf>),
+    /// Only the open menu's focus moved: repaint its highlight, not the
+    /// window.
+    MenuFocus,
+    /// A line of the DEVICES menu was picked, by keyboard.
+    DevicePick(usize),
 }
 
 /// The file right-click menu while it is open.
@@ -169,6 +191,37 @@ pub struct FileMenu {
     pub target: OsString,
     pub items: Vec<crate::MenuItem>,
     pub acts: Vec<Option<crate::menus::FileAct>>,
+    /// Each line's submenu, empty for a plain line. The item menu has
+    /// none; the background menu will.
+    pub subs: Vec<Vec<crate::MenuItem>>,
+    /// The lines as the focus model reads them.
+    pub nodes: Vec<crate::focus::Node>,
+    /// Which line has focus, here and in a submenu.
+    pub nav: crate::focus::MenuNav,
+    /// Where focus goes back to when the menu closes.
+    pub opener: crate::focus::Opener,
+}
+
+/// The DEVICES row menu while it is open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceMenu {
+    /// The sidebar row it was opened on.
+    pub row: usize,
+    pub nodes: Vec<crate::focus::Node>,
+    pub nav: crate::focus::MenuNav,
+    pub opener: crate::focus::Opener,
+}
+
+/// Where the list or grid sits in the window, for opening a menu under a
+/// row from the keyboard. Read from the window before each key.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pane {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// The scroll offset: 0 at the top, negative below it.
+    pub scroll: f32,
 }
 
 /// The inline rename field (DESIGN §4).
@@ -357,7 +410,7 @@ pub struct Controller {
     /// removed" or "is not mounted" until something else is opened.
     pub gone: Option<Gone>,
     /// The DEVICES row whose right-click menu is open.
-    pub device_menu: Option<usize>,
+    pub device_menu: Option<DeviceMenu>,
     /// The device backend's last listing: which folders are on a phone,
     /// and what can't be done there.
     pub devices: Vec<crate::devices::Drive>,
@@ -370,6 +423,11 @@ pub struct Controller {
     pub select_on_land: Option<std::ffi::OsString>,
     /// The file right-click menu, while open.
     pub file_menu: Option<FileMenu>,
+    /// The last key came from the keyboard, so dialogs draw their focus
+    /// ring (`focus_ring` shows after keyboard use, never on a click).
+    pub kbd: bool,
+    /// Where the list or grid is, for a menu opened under a row.
+    pub pane: std::cell::Cell<Pane>,
     /// The inline rename field, while editing.
     pub rename: Option<RenameEdit>,
     /// An item to scroll into view on the next redraw (a renamed one).
@@ -673,6 +731,9 @@ pub mod keys {
     pub const END: &str = "\u{F72B}";
     pub const F2: &str = "\u{F705}";
     pub const F11: &str = "\u{F70E}";
+    pub const F10: &str = "\u{F70D}";
+    /// The Menu key, between the right Alt and Ctrl on a full keyboard.
+    pub const MENU: &str = "\u{F735}";
 }
 
 /// What a viewer step means for the window.
@@ -686,6 +747,11 @@ fn step_action(step: crate::viewer::Step) -> Action {
 /// `name` is still in `dir` (not deleted since the listing was read).
 fn present(dir: &Path, name: &OsString) -> bool {
     std::fs::symlink_metadata(dir.join(name)).is_ok()
+}
+
+/// The Menu key, or Shift+F10: open the context menu from the keyboard.
+fn opens_menu(text: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
+    !ctrl && !alt && (text == keys::MENU || (shift && text == keys::F10))
 }
 
 /// Ctrl+letter arrives either as the letter or as its control character.
@@ -992,6 +1058,8 @@ impl Controller {
             pacer: None,
             select_on_land: None,
             file_menu: None,
+            kbd: false,
+            pane: std::cell::Cell::new(Pane::default()),
             rename: None,
             reveal: RefCell::new(None),
         }
@@ -1652,12 +1720,22 @@ impl Controller {
     /// A key with its modifiers, Alt included: Alt+Left and Alt+Right
     /// step back and forward through the folder history.
     pub fn key_mods(&mut self, text: &str, ctrl: bool, shift: bool, alt: bool) -> Action {
-        if self.file_menu.is_some() {
-            if text == keys::ESCAPE {
-                self.file_menu = None;
-                return Action::Redraw;
-            }
-            return Action::None;
+        self.key_at(text, ctrl, shift, alt, Instant::now())
+    }
+
+    /// [`Controller::key_mods`] at a given time, which only the menus'
+    /// type-ahead reads.
+    pub fn key_at(
+        &mut self,
+        text: &str,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        now: Instant,
+    ) -> Action {
+        self.kbd = true;
+        if self.menu_open() {
+            return self.menu_key(text, ctrl, shift, alt, now);
         }
         if self.rename.is_some() {
             // The field has the keys; these arrive only if it lost focus.
@@ -1666,13 +1744,6 @@ impl Controller {
                 keys::RETURN => self.rename_commit(),
                 _ => Action::None,
             };
-        }
-        if self.device_menu.is_some() {
-            if text == keys::ESCAPE {
-                self.device_menu = None;
-                return Action::Redraw;
-            }
-            return Action::None;
         }
         if self.dialog.is_some() {
             return self.dialog_key(text, shift);
@@ -1724,6 +1795,9 @@ impl Controller {
         }
         if text == keys::F2 && !ctrl && !alt {
             return self.begin_rename();
+        }
+        if opens_menu(text, ctrl, shift, alt) {
+            return self.open_menu_by_key();
         }
         if let Some(action) = self.search_key(text, ctrl) {
             return action;
@@ -1892,18 +1966,30 @@ impl Controller {
         }
     }
 
+    /// A key in a dialog. Tab and Shift+Tab walk the stops in reading
+    /// order and wrap ([`Dialog::tab_order`]); Space presses the stop with
+    /// the ring; Enter presses it too, unless it is a checkbox, when it
+    /// presses the default button; Esc is [Cancel].
     fn dialog_key(&mut self, text: &str, shift: bool) -> Action {
-        let n = self.dialog.as_ref().map_or(1, Dialog::buttons);
+        let order = self
+            .dialog
+            .as_ref()
+            .map_or_else(|| vec![0], Dialog::tab_order);
+        let step = |this: &mut Self, forward: bool| {
+            this.focus = crate::focus::tab_step(&order, this.focus, forward);
+            Action::Redraw
+        };
         match text {
-            keys::TAB | keys::RIGHT if !shift => {
-                self.focus = (self.focus + 1) % n;
-                Action::Redraw
+            keys::TAB | keys::RIGHT if !shift => step(self, true),
+            keys::TAB | keys::BACKTAB | keys::LEFT => step(self, false),
+            keys::RETURN => {
+                let at = match &self.dialog {
+                    Some(d) if d.is_checkbox(self.focus) => d.default_focus(),
+                    _ => self.focus,
+                };
+                self.button(at)
             }
-            keys::TAB | keys::BACKTAB | keys::LEFT => {
-                self.focus = (self.focus + n - 1) % n;
-                Action::Redraw
-            }
-            keys::RETURN | " " => self.button(self.focus),
+            " " => self.button(self.focus),
             keys::ESCAPE => self.button(0),
             _ if matches!(self.dialog, Some(Dialog::Conflict { .. })) => {
                 match text.to_ascii_lowercase().as_str() {
@@ -1916,6 +2002,12 @@ impl Controller {
             }
             _ => Action::None,
         }
+    }
+
+    /// The pointer was used: dialogs draw no focus ring until a key
+    /// comes next.
+    pub fn pointer_used(&mut self) {
+        self.kbd = false;
     }
 
     /// A dialog button: 0 is always Cancel/Close, 1 confirms.
@@ -2303,7 +2395,12 @@ impl Controller {
 
     /// A right-click on view row `index` at (`x`, `y`): an item not
     /// already selected is selected alone first, then the menu opens.
+    /// Nothing is focused in it until the first arrow key.
     pub fn open_file_menu(&mut self, index: usize, x: f32, y: f32) -> Action {
+        self.open_file_menu_with(index, (x, y), false)
+    }
+
+    fn open_file_menu_with(&mut self, index: usize, at: (f32, f32), by_key: bool) -> Action {
         if self.dialog.is_some()
             || self.viewer.is_some()
             || self.rename.as_ref().is_some_and(|r| r.busy)
@@ -2321,23 +2418,208 @@ impl Controller {
             self.listing.select_only(name.clone());
         }
         self.file_menu = Some(FileMenu {
-            at: (x, y),
-            target: name,
+            at,
+            target: name.clone(),
             items: Vec::new(),
             acts: Vec::new(),
+            subs: Vec::new(),
+            nodes: Vec::new(),
+            nav: crate::focus::MenuNav::default(),
+            opener: crate::focus::Opener::Row(name),
         });
         let lines = crate::menus::file_menu_for(&self.file_ctx(), self.compact);
         if let Some(m) = self.file_menu.as_mut() {
             (m.items, m.acts) = lines.into_iter().unzip();
+            m.subs = vec![Vec::new(); m.items.len()];
+            m.nodes = crate::menus::nodes(&m.items, &m.subs);
+            m.nav = if by_key {
+                crate::focus::MenuNav::opened_by_key(&m.nodes)
+            } else {
+                crate::focus::MenuNav::opened_by_pointer()
+            };
         }
         Action::Redraw
     }
 
-    pub fn close_file_menu(&mut self) -> Action {
-        match self.file_menu.take() {
-            Some(_) => Action::Redraw,
-            None => Action::None,
+    /// Open the menu a pointer-less user can't right-click: the Menu key
+    /// or Shift+F10. The item menu opens under the cursor row's name with
+    /// its first enabled line focused. With nothing selected the
+    /// background menu is the one to open, at the list's top-left; that
+    /// menu isn't built yet, so nothing opens.
+    fn open_menu_by_key(&mut self) -> Action {
+        if self.nav_pending() {
+            return Action::None;
         }
+        let selected = self.listing.selection();
+        let target = self
+            .listing
+            .cursor()
+            .filter(|c| selected.contains(*c))
+            .or_else(|| selected.iter().next())
+            .cloned();
+        let Some(index) =
+            target.and_then(|name| self.listing.view().iter().position(|e| e.name == name))
+        else {
+            return Action::None;
+        };
+        let at = self.row_anchor(index);
+        self.open_file_menu_with(index, at, true)
+    }
+
+    /// Where a menu opened from the keyboard goes for view row `index`:
+    /// under the row's name in the list, under the tile's name in the
+    /// grid, kept inside the pane.
+    pub fn row_anchor(&self, index: usize) -> (f32, f32) {
+        let pane = self.pane.get();
+        let (x, y) = if self.grid {
+            let tile = self.tile();
+            let columns = self.columns.get().max(1);
+            let line = tile + 60.0;
+            let pad = ((pane.width - columns as f32 * tile - (columns as f32 - 1.0) * 8.0) / 2.0)
+                .max(16.0);
+            (
+                pane.x + pad + (index % columns) as f32 * (tile + 8.0),
+                pane.y + 8.0 + ((index / columns) + 1) as f32 * line + pane.scroll - 8.0,
+            )
+        } else {
+            let row = if self.compact { 24.0 } else { 30.0 };
+            (
+                pane.x + 40.0,
+                pane.y + (index + 1) as f32 * row + pane.scroll,
+            )
+        };
+        (
+            x.clamp(pane.x, (pane.x + pane.width).max(pane.x)),
+            y.clamp(pane.y, (pane.y + pane.height).max(pane.y)),
+        )
+    }
+
+    /// A context menu is open (the item menu or the DEVICES menu).
+    pub fn menu_open(&self) -> bool {
+        self.file_menu.is_some() || self.device_menu.is_some()
+    }
+
+    /// Run `f` on the open menu's focus and lines.
+    fn with_menu<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::focus::MenuNav, &[crate::focus::Node]) -> R,
+    ) -> Option<R> {
+        if let Some(m) = self.file_menu.as_mut() {
+            return Some(f(&mut m.nav, &m.nodes));
+        }
+        if let Some(m) = self.device_menu.as_mut() {
+            return Some(f(&mut m.nav, &m.nodes));
+        }
+        None
+    }
+
+    /// The open menu's focus: the focused line at each level.
+    pub fn menu_focus(&self) -> Option<&crate::focus::MenuNav> {
+        self.file_menu
+            .as_ref()
+            .map(|m| &m.nav)
+            .or_else(|| self.device_menu.as_ref().map(|m| &m.nav))
+    }
+
+    /// A key while a context menu is open. Every key is the menu's: the
+    /// list behind it doesn't move, and Tab is handled (and does nothing).
+    fn menu_key(&mut self, text: &str, ctrl: bool, shift: bool, alt: bool, now: Instant) -> Action {
+        // The key that opens the menu closes it again.
+        if opens_menu(text, ctrl, shift, alt) {
+            return self.close_menu();
+        }
+        let Some(key) = crate::focus::MenuKey::parse(text, ctrl, alt) else {
+            return Action::None;
+        };
+        let step = self
+            .with_menu(|nav, nodes| nav.key(key, nodes, now))
+            .unwrap_or(crate::focus::Step::Idle);
+        self.menu_step(step)
+    }
+
+    /// What a step in the focus model means for the open menu.
+    fn menu_step(&mut self, step: crate::focus::Step) -> Action {
+        use crate::focus::Step;
+        match step {
+            Step::Idle | Step::Moved => Action::MenuFocus,
+            Step::Close => self.close_menu(),
+            Step::Pick(path) => {
+                let line = path.first().copied().unwrap_or(0);
+                if path.len() > 1 {
+                    // Only a menu with submenus has these; the item menu
+                    // and the DEVICES menu have none.
+                    return Action::MenuFocus;
+                }
+                if self.file_menu.is_some() {
+                    return match self.file_menu_pick(line) {
+                        Action::None => Action::MenuFocus,
+                        a => a,
+                    };
+                }
+                if let Some(m) = self.device_menu.take() {
+                    self.return_focus(&m.opener);
+                    return Action::DevicePick(line);
+                }
+                Action::None
+            }
+        }
+    }
+
+    /// The pointer is over (`over`) or has left line `line` of the open
+    /// menu's `level`: hover moves the one highlight.
+    pub fn menu_hover(&mut self, level: usize, line: usize, over: bool) -> Action {
+        let step = self
+            .with_menu(|nav, nodes| {
+                if over {
+                    nav.hover(level, line, nodes)
+                } else {
+                    nav.leave(level, line)
+                }
+            })
+            .unwrap_or(crate::focus::Step::Idle);
+        match step {
+            crate::focus::Step::Moved => Action::MenuFocus,
+            _ => Action::None,
+        }
+    }
+
+    /// A click on `line` of the open menu's `level`: a plain line is
+    /// picked, a submenu line opens its submenu.
+    pub fn menu_click(&mut self, level: usize, line: usize) -> Action {
+        let step = self
+            .with_menu(|nav, nodes| nav.click(level, line, nodes))
+            .unwrap_or(crate::focus::Step::Idle);
+        self.menu_step(step)
+    }
+
+    /// Close whichever context menu is open and put focus back where it
+    /// was before the menu opened.
+    pub fn close_menu(&mut self) -> Action {
+        let opener = match (self.file_menu.take(), self.device_menu.take()) {
+            (Some(m), _) => m.opener,
+            (None, Some(m)) => m.opener,
+            (None, None) => return Action::None,
+        };
+        self.return_focus(&opener);
+        Action::Redraw
+    }
+
+    /// Give focus back to what opened a menu. The list's cursor can't
+    /// have moved while the menu was up, so this only has work to do if
+    /// the opener's row is still there and the cursor isn't on it.
+    pub fn return_focus(&mut self, opener: &crate::focus::Opener) {
+        if let crate::focus::Opener::Row(name) = opener {
+            if self.listing.cursor() != Some(name) {
+                self.listing.set_cursor(name);
+            }
+        }
+    }
+
+    pub fn close_file_menu(&mut self) -> Action {
+        if self.file_menu.is_none() {
+            return Action::None;
+        }
+        self.close_menu()
     }
 
     /// A click on file-menu line `line`. A greyed line does nothing and
@@ -2347,6 +2629,10 @@ impl Controller {
         let Some(menu) = self.file_menu.as_ref() else {
             return Action::None;
         };
+        // A line with a submenu opens it instead.
+        if menu.nodes.get(line).is_some_and(|n| !n.kids.is_empty()) {
+            return self.menu_click(0, line);
+        }
         let (Some(Some(act)), Some(item)) = (menu.acts.get(line), menu.items.get(line)) else {
             return Action::None;
         };
@@ -2354,7 +2640,9 @@ impl Controller {
             return Action::None;
         }
         let (act, target) = (*act, menu.target.clone());
-        self.file_menu = None;
+        if let Some(m) = self.file_menu.take() {
+            self.return_focus(&m.opener);
+        }
         match act {
             FileAct::Open => self.open_item(&target),
             FileAct::OpenWith => Action::Launch(crate::delegate::argv(
@@ -2947,6 +3235,27 @@ pub struct Unlocking {
     /// LUKS, TrueCrypt or BitLocker: only LUKS says for sure that a
     /// refused key was the wrong passphrase.
     pub crypto: crate::devices::Crypto,
+    /// The stop with the keyboard: [`UNLOCK_FIELD`], the eye, [Cancel] or
+    /// [Unlock]. Tab walks them in that order.
+    pub focus: i32,
+}
+
+/// The Unlock dialog's stops, in reading order.
+pub const UNLOCK_FIELD: i32 = 0;
+pub const UNLOCK_EYE: i32 = 1;
+pub const UNLOCK_CANCEL: i32 = 2;
+pub const UNLOCK_SUBMIT: i32 = 3;
+
+impl Unlocking {
+    /// The stops Tab can reach. While UDisks2 has the passphrase the two
+    /// buttons do nothing, so Tab skips them.
+    pub fn stops(&self) -> Vec<i32> {
+        if self.busy {
+            vec![UNLOCK_FIELD, UNLOCK_EYE]
+        } else {
+            vec![UNLOCK_FIELD, UNLOCK_EYE, UNLOCK_CANCEL, UNLOCK_SUBMIT]
+        }
+    }
 }
 
 /// The buttons on a device toast, by drive id.
@@ -4292,6 +4601,49 @@ fn unlock_cancel(ui: &AppWindow, st: &Shared) {
     redraw(ui, &st.borrow());
 }
 
+/// Tab (`forward`) or Shift+Tab in the Unlock dialog: the next stop in
+/// the one focus order every dialog shares.
+fn unlock_step(ui: &AppWindow, st: &Shared, forward: bool) {
+    {
+        let mut s = st.borrow_mut();
+        s.ctl.kbd = true;
+        let Some(u) = s.dev.unlock.as_mut() else {
+            return;
+        };
+        u.focus = crate::focus::tab_step(&u.stops(), u.focus, forward);
+    }
+    redraw(ui, &st.borrow());
+}
+
+/// Enter (`enter`) or Space with the keyboard off the field. Space
+/// presses the stop that has it; Enter presses it too, except on the eye,
+/// where it presses the default, [Unlock]. `typed` is what the field holds.
+fn unlock_activate(ui: &AppWindow, st: &Shared, enter: bool, typed: &str) {
+    let focus = {
+        let mut s = st.borrow_mut();
+        s.ctl.kbd = true;
+        s.dev.unlock.as_ref().map_or(UNLOCK_FIELD, |u| u.focus)
+    };
+    match focus {
+        UNLOCK_EYE if !enter => unlock_toggle(ui, st),
+        UNLOCK_CANCEL => unlock_cancel(ui, st),
+        _ => unlock_submit(ui, st, typed),
+    }
+}
+
+/// A click went to the field, the eye or a button: the keyboard is the
+/// field's again, and the ring goes.
+fn unlock_pointer(ui: &AppWindow, st: &Shared) {
+    {
+        let mut s = st.borrow_mut();
+        s.ctl.pointer_used();
+        if let Some(u) = s.dev.unlock.as_mut() {
+            u.focus = UNLOCK_FIELD;
+        }
+    }
+    redraw(ui, &st.borrow());
+}
+
 /// The eye in the passphrase field: show what was typed, or mask it again.
 fn unlock_toggle(ui: &AppWindow, st: &Shared) {
     if let Some(u) = st.borrow_mut().dev.unlock.as_mut() {
@@ -4306,6 +4658,31 @@ pub fn hold_unlock() {
         if let Some(u) = st.borrow_mut().dev.unlock.as_mut() {
             u.busy = true;
             u.error.clear();
+        }
+        redraw(&ui, &st.borrow());
+    });
+}
+
+/// Renders: open the background menu's preview (the spec's lines, with
+/// the Sort by submenu) as if the Menu key had, at `at`. The empty-space
+/// menu itself isn't built yet; the frame drives this one with real keys.
+pub fn preview_background_menu(at: (f32, f32)) {
+    with_state(|ui, st| {
+        {
+            let mut s = st.borrow_mut();
+            let (items, subs) = crate::menus::background_preview(s.ctl.compact);
+            let nodes = crate::menus::nodes(&items, &subs);
+            s.ctl.kbd = true;
+            s.ctl.file_menu = Some(FileMenu {
+                at,
+                target: OsString::new(),
+                acts: vec![None; items.len()],
+                nav: crate::focus::MenuNav::opened_by_key(&nodes),
+                nodes,
+                subs,
+                items,
+                opener: crate::focus::Opener::Window,
+            });
         }
         redraw(&ui, &st.borrow());
     });
@@ -4621,15 +4998,35 @@ fn open_device_menu(ui: &AppWindow, st: &Shared, index: usize, x: f32, y: f32) {
         items.extend([sep, item("󰇪", "Eject")]);
         acts.extend([MenuAct::None, MenuAct::Eject(index)]);
     }
+    crate::menus::stack(&mut items, false);
+    let nodes = crate::menus::nodes(&items, &[]);
     ui.set_device_menu_items(ModelRc::new(Rc::new(VecModel::from(items))));
     ui.set_menu_at_x(x);
     ui.set_menu_at_y(y);
     {
         let mut s = st.borrow_mut();
         s.dev.menu = acts;
-        s.ctl.device_menu = Some(index);
+        s.ctl.file_menu = None;
+        s.ctl.device_menu = Some(DeviceMenu {
+            row: index,
+            nodes,
+            nav: crate::focus::MenuNav::opened_by_pointer(),
+            opener: crate::focus::Opener::Sidebar(index),
+        });
     }
     redraw(ui, &st.borrow());
+}
+
+/// A line of the DEVICES menu, picked by pointer or keyboard; the menu
+/// is already closed.
+fn device_menu_pick(ui: &AppWindow, st: &Shared, line: usize) {
+    let act = st.borrow().dev.menu.get(line).cloned();
+    redraw(ui, &st.borrow());
+    match act {
+        Some(MenuAct::Open(i)) => open_device_row(ui, st, i),
+        Some(MenuAct::Eject(i)) => eject_device_row(ui, st, i),
+        _ => {}
+    }
 }
 
 /// A click on a DEVICES row: open it, mounting an unmounted drive first.
@@ -5299,6 +5696,24 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         }
     });
     ui.on_key(move |text, ctrl, shift, alt| {
+        if let Some(ui) = w.upgrade() {
+            // Where the list is, for a menu opened under a row.
+            st.borrow().ctl.pane.set(Pane {
+                x: ui.get_pane_x(),
+                y: ui.get_pane_y(),
+                width: ui.get_content_w(),
+                height: if st.borrow().ctl.grid {
+                    ui.get_grid_view_h()
+                } else {
+                    ui.get_list_view_h()
+                },
+                scroll: if st.borrow().ctl.grid {
+                    ui.get_grid_scroll()
+                } else {
+                    ui.get_list_scroll()
+                },
+            });
+        }
         let action = st.borrow_mut().ctl.key_mods(&text, ctrl, shift, alt);
         let handled = action != Action::None;
         if let Some(ui) = w.upgrade() {
@@ -5334,10 +5749,12 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
                 blur_rename(&ui, &st);
             }
         }
-        let action =
-            st.borrow_mut()
-                .ctl
-                .pointer(index.max(0) as usize, kind, dy, far, Mods { ctrl, shift });
+        let action = {
+            let mut s = st.borrow_mut();
+            s.ctl.pointer_used();
+            s.ctl
+                .pointer(index.max(0) as usize, kind, dy, far, Mods { ctrl, shift })
+        };
         if let Some(ui) = w.upgrade() {
             apply(&ui, &st, action);
         }
@@ -5426,7 +5843,11 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
     let w = ui.as_weak();
     let st = state.clone();
     ui.on_dialog_button(move |i| {
-        let action = st.borrow_mut().ctl.button(i);
+        let action = {
+            let mut s = st.borrow_mut();
+            s.ctl.pointer_used();
+            s.ctl.button(i)
+        };
         if let Some(ui) = w.upgrade() {
             apply(&ui, &st, action);
         }
@@ -5481,6 +5902,31 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         }
     });
     let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_unlock_step(move |forward| {
+        if let Some(ui) = w2.upgrade() {
+            unlock_step(&ui, &st2, forward);
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_unlock_activate(move |enter, typed| {
+        if let Some(ui) = w2.upgrade() {
+            unlock_activate(&ui, &st2, enter, typed.as_str());
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_unlock_pointer(move || {
+        if let Some(ui) = w2.upgrade() {
+            unlock_pointer(&ui, &st2);
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_pointer_used(move || {
+        st2.borrow_mut().ctl.pointer_used();
+        if let Some(ui) = w2.upgrade() {
+            ui.set_dialog_focus(-1);
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
     ui.on_unlock_toggle(move || {
         if let Some(ui) = w2.upgrade() {
             unlock_toggle(&ui, &st2);
@@ -5489,23 +5935,37 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
     let (w2, st2) = (ui.as_weak(), state.clone());
     ui.on_device_menu_pick(move |line| {
         let Some(ui) = w2.upgrade() else { return };
-        let act = {
+        {
             let mut s = st2.borrow_mut();
-            s.ctl.device_menu = None;
-            s.dev.menu.get(line.max(0) as usize).cloned()
-        };
-        redraw(&ui, &st2.borrow());
-        match act {
-            Some(MenuAct::Open(i)) => open_device_row(&ui, &st2, i),
-            Some(MenuAct::Eject(i)) => eject_device_row(&ui, &st2, i),
-            _ => {}
+            s.ctl.pointer_used();
+            if let Some(m) = s.ctl.device_menu.take() {
+                s.ctl.return_focus(&m.opener);
+            }
         }
+        device_menu_pick(&ui, &st2, line.max(0) as usize);
     });
     let (w2, st2) = (ui.as_weak(), state.clone());
     ui.on_menu_dismiss(move || {
-        st2.borrow_mut().ctl.device_menu = None;
+        let action = st2.borrow_mut().ctl.close_menu();
         if let Some(ui) = w2.upgrade() {
-            redraw(&ui, &st2.borrow());
+            apply(&ui, &st2, action);
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_menu_hovered(move |level, line, over| {
+        let action =
+            st2.borrow_mut()
+                .ctl
+                .menu_hover(level.max(0) as usize, line.max(0) as usize, over);
+        if let Some(ui) = w2.upgrade() {
+            apply(&ui, &st2, action);
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_menu_sub_pick(move |line| {
+        let action = st2.borrow_mut().ctl.menu_click(1, line.max(0) as usize);
+        if let Some(ui) = w2.upgrade() {
+            apply(&ui, &st2, action);
         }
     });
     let (w2, st2) = (ui.as_weak(), state.clone());
@@ -5521,8 +5981,12 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
     let (w2, st2) = (ui.as_weak(), state.clone());
     ui.on_file_menu_pick(move |line| {
         let Some(ui) = w2.upgrade() else { return };
-        let action = st2.borrow_mut().ctl.file_menu_pick(line.max(0) as usize);
-        if action != Action::None {
+        let action = {
+            let mut s = st2.borrow_mut();
+            s.ctl.pointer_used();
+            s.ctl.file_menu_pick(line.max(0) as usize)
+        };
+        if !matches!(action, Action::None | Action::MenuFocus) {
             redraw(&ui, &st2.borrow());
         }
         apply(&ui, &st2, action);
@@ -7883,7 +8347,8 @@ fn redraw(ui: &AppWindow, s: &State) {
         }
         None => ui.set_drag_label(SharedString::new()),
     }
-    ui.set_dialog_focus(ctl.focus);
+    // The ring shows after keyboard use only; -1 draws none.
+    ui.set_dialog_focus(if ctl.kbd { ctl.focus } else { -1 });
     ui.set_danger_armed(ctl.armed);
     ui.set_trash_dont_ask(ctl.dont_ask);
     // [Search hidden files] only when hidden files were left out.
@@ -7940,6 +8405,7 @@ fn redraw(ui: &AppWindow, s: &State) {
                 ui.set_unlock_busy(u.busy);
                 ui.set_unlock_select(u.select);
                 ui.set_unlock_shown(u.shown);
+                ui.set_unlock_focus(u.focus);
             }
             ui.set_overlay("unlock-live".into());
         }
@@ -7949,14 +8415,44 @@ fn redraw(ui: &AppWindow, s: &State) {
                 ui.set_menu_at_x(m.at.0);
                 ui.set_menu_at_y(m.at.1);
             }
+            sync_menu_focus(ui, ctl);
             ui.set_overlay("menu-file".into());
         }
-        None if ctl.device_menu.is_some() => ui.set_overlay("menu-device".into()),
+        None if ctl.device_menu.is_some() => {
+            sync_menu_focus(ui, ctl);
+            ui.set_overlay("menu-device".into());
+        }
         None if ctl.searching => ui.set_overlay("search".into()),
         None => ui.set_overlay(SharedString::new()),
     }
     sync_rename(ui, s);
     reveal(ui, s);
+}
+
+/// The open menu's highlight: which line has focus, and the submenu
+/// beside it when one is open. Hover and arrow keys land here, so a move
+/// repaints the lines' highlight and nothing else; the lines themselves
+/// are only replaced when a submenu opens.
+fn sync_menu_focus(ui: &AppWindow, ctl: &Controller) {
+    let Some(nav) = ctl.menu_focus() else {
+        return;
+    };
+    ui.set_menu_focus(nav.at(0).map_or(-1, |i| i as i32));
+    match (nav.open_sub(), ctl.file_menu.as_ref()) {
+        (Some(line), Some(m)) => {
+            if ui.get_menu_sub_line() != line as i32 {
+                let mut sub = m.subs.get(line).cloned().unwrap_or_default();
+                crate::menus::stack(&mut sub, ctl.compact);
+                ui.set_menu_sub_items(ModelRc::new(Rc::new(VecModel::from(sub))));
+                ui.set_menu_sub_line(line as i32);
+            }
+            ui.set_menu_sub_focus(nav.at(1).map_or(-1, |i| i as i32));
+        }
+        _ => {
+            ui.set_menu_sub_line(-1);
+            ui.set_menu_sub_focus(-1);
+        }
+    }
 }
 
 /// The inline rename field's row, text, pre-selection, reason and
@@ -8214,6 +8710,8 @@ fn apply(ui: &AppWindow, st: &Shared, action: Action) {
     match action {
         Action::None => {}
         Action::Redraw => redraw(ui, &st.borrow()),
+        Action::MenuFocus => sync_menu_focus(ui, &st.borrow().ctl),
+        Action::DevicePick(line) => device_menu_pick(ui, st, line),
         Action::Open(d) => {
             // Every danger dialog arms after a beat, not just Delete:
             // Empty Trash used to stay disarmed for good.
@@ -12742,5 +13240,430 @@ mod tests {
         assert_eq!(scroll_to_show(0.0, 300.0, 60.0, 30.0), 0.0);
         assert_eq!(scroll_to_show(0.0, 300.0, 600.0, 30.0), -330.0);
         assert_eq!(scroll_to_show(-100.0, 300.0, 30.0, 30.0), -30.0);
+    }
+
+    // ---- Keyboard in menus and dialogs (DESIGN §4, §7) ----
+
+    fn at_ms(base: Instant, ms: u64) -> Instant {
+        base + Duration::from_millis(ms)
+    }
+
+    /// Press `text` with no modifiers, as the window delivers it.
+    fn press(c: &mut Controller, text: &str) -> Action {
+        c.key_at(text, false, false, false, Instant::now())
+    }
+
+    /// The label of the item menu's focused line.
+    fn focused_label(c: &Controller) -> Option<String> {
+        let m = c.file_menu.as_ref()?;
+        let at = m.nav.at(0)?;
+        Some(m.items[at].label.to_string())
+    }
+
+    #[test]
+    fn the_menu_key_opens_the_item_menu_under_the_selected_row_with_its_first_line_focused() {
+        let mut c = setup("menu-key");
+        c.pane.set(Pane {
+            x: 233.0,
+            y: 120.0,
+            width: 700.0,
+            height: 400.0,
+            scroll: 0.0,
+        });
+        select(&mut c, "b.jpg");
+        let row = view_index(&c, "b.jpg");
+        assert_eq!(press(&mut c, keys::MENU), Action::Redraw);
+        let m = c.file_menu.as_ref().expect("open");
+        assert_eq!(m.target, "b.jpg");
+        // Under the row's name: the name column, the row's bottom edge.
+        assert_eq!(m.at, (233.0 + 40.0, 120.0 + (row + 1) as f32 * 30.0));
+        assert_eq!(focused_label(&c).as_deref(), Some("Open"));
+        // A pointer-opened menu starts with nothing focused.
+        c.close_menu();
+        c.open_file_menu(row, 300.0, 200.0);
+        assert_eq!(focused_label(&c), None);
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn shift_f10_opens_it_too_and_nothing_selected_opens_nothing_yet() {
+        let mut c = setup("menu-f10");
+        assert_eq!(
+            press(&mut c, keys::F10),
+            Action::None,
+            "F10 alone is no menu"
+        );
+        assert!(c.file_menu.is_none());
+        assert_eq!(
+            c.key_at(keys::F10, false, true, false, Instant::now()),
+            Action::None,
+            "no selection: the background menu is not built yet"
+        );
+        assert!(c.file_menu.is_none());
+        select(&mut c, "a.jpg");
+        assert_eq!(
+            c.key_at(keys::F10, false, true, false, Instant::now()),
+            Action::Redraw
+        );
+        assert!(c.file_menu.is_some());
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn the_menu_key_follows_the_cursor_in_a_multi_selection() {
+        let mut c = setup("menu-key-multi");
+        c.listing.select_only("a.jpg".into());
+        c.listing.toggle("b.jpg".into());
+        press(&mut c, keys::MENU);
+        assert_eq!(c.file_menu.as_ref().unwrap().target, "b.jpg", "the cursor");
+        assert_eq!(c.names().len(), 2, "the selection stays");
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn arrows_wrap_in_the_item_menu_and_skip_separators_and_greyed_lines() {
+        let mut c = setup("menu-wrap");
+        select(&mut c, "a.jpg");
+        press(&mut c, keys::MENU);
+        // Open · Open with… · ─ · Cut · Copy · Paste (greyed: nothing to
+        // paste) · Rename · ─ · Move to Trash · ─ · Copy path · Properties
+        let mut seen = vec![focused_label(&c).unwrap()];
+        for _ in 0..9 {
+            assert_eq!(press(&mut c, keys::DOWN), Action::MenuFocus);
+            seen.push(focused_label(&c).unwrap());
+        }
+        assert_eq!(
+            seen,
+            [
+                "Open",
+                "Open with…",
+                "Cut",
+                "Copy",
+                "Rename",
+                "Move to Trash",
+                "Copy path",
+                "Properties",
+                "Open",
+                "Open with…"
+            ]
+        );
+        press(&mut c, keys::UP);
+        press(&mut c, keys::UP);
+        assert_eq!(focused_label(&c).as_deref(), Some("Properties"), "Up wraps");
+        press(&mut c, keys::HOME);
+        assert_eq!(focused_label(&c).as_deref(), Some("Open"));
+        press(&mut c, keys::END);
+        assert_eq!(focused_label(&c).as_deref(), Some("Properties"));
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn enter_and_space_press_the_focused_line_and_tab_does_nothing() {
+        let mut c = setup("menu-enter");
+        select(&mut c, "a.jpg");
+        press(&mut c, keys::MENU);
+        assert_eq!(
+            press(&mut c, keys::TAB),
+            Action::MenuFocus,
+            "handled, inert"
+        );
+        assert_eq!(press(&mut c, keys::BACKTAB), Action::MenuFocus);
+        assert_eq!(focused_label(&c).as_deref(), Some("Open"));
+        assert_eq!(
+            press(&mut c, keys::DELETE),
+            Action::None,
+            "other keys wait for the menu to close"
+        );
+        press(&mut c, "c");
+        assert_eq!(focused_label(&c).as_deref(), Some("Cut"));
+        press(&mut c, "c");
+        assert_eq!(focused_label(&c).as_deref(), Some("Copy"));
+        // Space right after typing is part of the word; a beat later it
+        // presses the line.
+        let later = Instant::now() + Duration::from_secs(1);
+        assert_eq!(
+            c.key_at(" ", false, false, false, later),
+            Action::Redraw,
+            "Space copies"
+        );
+        assert!(c.file_menu.is_none(), "and closes");
+        assert!(c.clip.clip().is_some());
+        press(&mut c, keys::MENU);
+        press(&mut c, "p");
+        assert_eq!(
+            focused_label(&c).as_deref(),
+            Some("Paste"),
+            "now there is something"
+        );
+        press(&mut c, "r");
+        assert_eq!(focused_label(&c).as_deref(), Some("Properties"), "'pr'");
+        assert!(matches!(
+            press(&mut c, keys::RETURN),
+            Action::Open(Dialog::Properties(_))
+        ));
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn esc_closes_the_menu_and_focus_goes_back_to_the_row_that_opened_it() {
+        let mut c = setup("menu-esc");
+        select(&mut c, "b.jpg");
+        press(&mut c, keys::MENU);
+        press(&mut c, keys::DOWN);
+        // Whatever moved the list's focus meanwhile, Esc puts it back.
+        c.listing.set_cursor(&"a.jpg".into());
+        assert_eq!(press(&mut c, keys::ESCAPE), Action::Redraw);
+        assert!(c.file_menu.is_none());
+        assert_eq!(
+            c.listing.cursor().map(|n| n.to_str().unwrap()),
+            Some("b.jpg")
+        );
+        assert_eq!(c.names(), ["b.jpg"], "the selection is untouched");
+        // The same on picking a line: Rename starts on the opener.
+        press(&mut c, keys::MENU);
+        c.listing.set_cursor(&"a.jpg".into());
+        press(&mut c, "r");
+        assert_eq!(focused_label(&c).as_deref(), Some("Rename"));
+        press(&mut c, keys::RETURN);
+        assert_eq!(
+            c.listing.cursor().map(|n| n.to_str().unwrap()),
+            Some("b.jpg")
+        );
+        assert!(c.rename.is_some());
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn menu_type_ahead_starts_over_after_a_pause() {
+        let mut c = setup("menu-typeahead");
+        select(&mut c, "a.jpg");
+        let t = Instant::now();
+        let key = |c: &mut Controller, text: &str, ms: u64| {
+            c.key_at(text, false, false, false, at_ms(t, ms));
+        };
+        c.key_at(keys::MENU, false, false, false, t);
+        key(&mut c, "c", 0);
+        assert_eq!(focused_label(&c).as_deref(), Some("Cut"));
+        key(&mut c, "o", 500);
+        assert_eq!(
+            focused_label(&c).as_deref(),
+            Some("Copy"),
+            "'co' within 700ms"
+        );
+        key(&mut c, "p", 1000);
+        key(&mut c, "y", 1400);
+        assert_eq!(focused_label(&c).as_deref(), Some("Copy"), "'copy'");
+        // 701ms after the last key the word is forgotten: 'o' is Open.
+        key(&mut c, "o", 1400 + 701);
+        assert_eq!(focused_label(&c).as_deref(), Some("Open"));
+        // Cycling: 'o' again is Open with…, and again wraps to Open.
+        key(&mut c, "o", 1400 + 701 + 100);
+        assert_eq!(focused_label(&c).as_deref(), Some("Open with…"));
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn hover_moves_the_same_highlight_arrows_do() {
+        let mut c = setup("menu-hover");
+        let a = view_index(&c, "a.jpg");
+        c.open_file_menu(a, 10.0, 10.0);
+        assert_eq!(focused_label(&c), None);
+        let (copy, _) = menu_line(&c, crate::menus::FileAct::Copy);
+        assert_eq!(c.menu_hover(0, copy, true), Action::MenuFocus);
+        assert_eq!(focused_label(&c).as_deref(), Some("Copy"));
+        press(&mut c, keys::DOWN);
+        assert_eq!(
+            focused_label(&c).as_deref(),
+            Some("Rename"),
+            "Paste is greyed"
+        );
+        // The pointer leaving takes pointer focus away, not key focus.
+        c.menu_hover(0, copy, true);
+        assert_eq!(c.menu_hover(0, copy, false), Action::MenuFocus);
+        assert_eq!(focused_label(&c), None);
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn the_devices_menu_takes_the_same_keys() {
+        let mut c = setup("menu-devices");
+        let items = [
+            ("Open", false, false),
+            ("", false, true),
+            ("Eject", true, false),
+        ];
+        let nodes = items
+            .iter()
+            .map(|(label, _, sep)| {
+                if *sep {
+                    crate::focus::Node::sep()
+                } else {
+                    crate::focus::Node::line(label, true)
+                }
+            })
+            .collect();
+        c.device_menu = Some(DeviceMenu {
+            row: 3,
+            nodes,
+            nav: crate::focus::MenuNav::opened_by_pointer(),
+            opener: crate::focus::Opener::Sidebar(3),
+        });
+        assert!(c.menu_open());
+        assert_eq!(press(&mut c, keys::DOWN), Action::MenuFocus);
+        press(&mut c, keys::DOWN);
+        assert_eq!(
+            c.device_menu.as_ref().unwrap().nav.at(0),
+            Some(2),
+            "past the rule"
+        );
+        press(&mut c, keys::DOWN);
+        assert_eq!(c.device_menu.as_ref().unwrap().nav.at(0), Some(0), "wraps");
+        press(&mut c, "e");
+        assert_eq!(press(&mut c, keys::RETURN), Action::DevicePick(2));
+        assert!(c.device_menu.is_none());
+        c.device_menu = Some(DeviceMenu {
+            row: 3,
+            nodes: vec![crate::focus::Node::line("Open", true)],
+            nav: crate::focus::MenuNav::opened_by_pointer(),
+            opener: crate::focus::Opener::Sidebar(3),
+        });
+        assert_eq!(press(&mut c, keys::ESCAPE), Action::Redraw);
+        assert!(c.device_menu.is_none());
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn a_menu_with_a_submenu_opens_it_with_right_and_closes_it_with_left() {
+        let mut c = setup("menu-sub");
+        select(&mut c, "a.jpg");
+        press(&mut c, keys::MENU);
+        // Give the open menu a submenu on its first line, as the background
+        // menu's New file › will have.
+        let m = c.file_menu.as_mut().unwrap();
+        let mk = |label: &str| crate::MenuItem {
+            label: label.into(),
+            ..crate::MenuItem::default()
+        };
+        m.subs[0] = vec![mk("Empty file"), mk("Text")];
+        m.items[0].sub = true;
+        m.nodes = crate::menus::nodes(&m.items, &m.subs);
+        assert_eq!(press(&mut c, keys::RIGHT), Action::MenuFocus);
+        let nav = &c.file_menu.as_ref().unwrap().nav;
+        assert_eq!((nav.depth(), nav.at(1)), (2, Some(0)));
+        press(&mut c, keys::DOWN);
+        press(&mut c, "e");
+        assert_eq!(c.file_menu.as_ref().unwrap().nav.at(1), Some(0));
+        assert_eq!(press(&mut c, keys::ESCAPE), Action::MenuFocus, "one level");
+        assert!(c.file_menu.is_some());
+        assert_eq!(c.file_menu.as_ref().unwrap().nav.depth(), 1);
+        assert_eq!(press(&mut c, keys::ESCAPE), Action::Redraw, "then the menu");
+        assert!(c.file_menu.is_none());
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn dialog_tab_walks_the_conflict_dialog_in_reading_order_and_wraps() {
+        let mut c = setup("tab-conflict");
+        conflict(&mut c);
+        assert_eq!(c.focus, 1, "Skip is the default");
+        let mut order = Vec::new();
+        for _ in 0..5 {
+            press(&mut c, keys::TAB);
+            order.push(c.focus);
+        }
+        // Apply-to-all → [Cancel] → [Skip] → [Keep both] → [Replace]
+        assert_eq!(order, [2, 3, 4, 0, 1]);
+        for want in [0, 4, 3] {
+            c.key_at(keys::TAB, false, true, false, Instant::now());
+            assert_eq!(c.focus, want, "Shift+Tab reverses and wraps");
+        }
+        // A folder pair that can't merge into itself has no [Merge].
+        let mut p = prompt();
+        p.kind = ConflictKind::FolderFolder;
+        p.same_item = true;
+        c.dialog = None;
+        c.open_dialog(Dialog::Conflict {
+            ask: ConflictAsk {
+                prompt: p,
+                dest: "SANDISK".into(),
+            },
+            apply_all: false,
+        });
+        press(&mut c, keys::TAB);
+        press(&mut c, keys::TAB);
+        assert_eq!(c.focus, 4, "Skip, Keep both, then back to the checkbox");
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn enter_on_a_checkbox_presses_the_default_button() {
+        let mut c = setup("tab-checkbox");
+        conflict(&mut c);
+        c.key_at(keys::TAB, false, true, false, Instant::now());
+        c.key_at(keys::TAB, false, true, false, Instant::now());
+        assert_eq!(c.focus, 4);
+        // Space toggles the box and the dialog stays.
+        assert_eq!(press(&mut c, " "), Action::Redraw);
+        assert!(matches!(
+            c.dialog,
+            Some(Dialog::Conflict {
+                apply_all: true,
+                ..
+            })
+        ));
+        // Enter anywhere else is the default: Skip, for all.
+        assert_eq!(
+            press(&mut c, keys::RETURN),
+            Action::Answer(Some(ConflictChoice {
+                action: Conflict::Skip,
+                apply_all: true
+            }))
+        );
+        // The trash confirm: box, [Cancel], [Move to Trash].
+        c.open_dialog(Dialog::Trash(vec!["a.jpg".into()]));
+        assert_eq!(c.focus, 1, "Move to Trash is the default");
+        press(&mut c, keys::TAB);
+        assert_eq!(c.focus, 2, "the box comes first");
+        assert!(
+            matches!(press(&mut c, keys::RETURN), Action::Run(_)),
+            "Enter on the box moves to trash"
+        );
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn a_dialog_draws_its_focus_ring_only_after_keyboard_use() {
+        let mut c = setup("tab-ring");
+        assert!(!c.kbd);
+        c.open_dialog(Dialog::TrashNo(vec!["a.jpg".into()]));
+        assert!(!c.kbd, "opened without a key: no ring");
+        press(&mut c, keys::TAB);
+        assert!(c.kbd, "a key brings the ring");
+        c.pointer_used();
+        assert!(!c.kbd, "a click takes it away");
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn the_unlock_dialog_tabs_field_eye_cancel_unlock_and_skips_buttons_while_busy() {
+        let mut u = Unlocking::default();
+        assert_eq!(
+            u.stops(),
+            [UNLOCK_FIELD, UNLOCK_EYE, UNLOCK_CANCEL, UNLOCK_SUBMIT]
+        );
+        let mut seen = vec![u.focus];
+        for _ in 0..4 {
+            u.focus = crate::focus::tab_step(&u.stops(), u.focus, true);
+            seen.push(u.focus);
+        }
+        assert_eq!(seen, [0, 1, 2, 3, 0]);
+        u.focus = crate::focus::tab_step(&u.stops(), u.focus, false);
+        assert_eq!(u.focus, 3, "Shift+Tab from the field wraps to [Unlock]");
+        u.busy = true;
+        u.focus = UNLOCK_EYE;
+        assert_eq!(
+            crate::focus::tab_step(&u.stops(), u.focus, true),
+            UNLOCK_FIELD
+        );
     }
 }
