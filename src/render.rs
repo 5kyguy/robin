@@ -165,13 +165,18 @@ pub fn scripted(view: &str) -> bool {
             | "merge-move-cancelled-details"
             | "merge-move-cancelled-none"
             | "merge-refused"
+            | "menu-keyboard"
+            | "menu-typeahead"
+            | "menu-submenu-keyboard"
+            | "dialog-tab-unlock"
+            | "dialog-tab-conflict"
     )
 }
 
 /// The fake stick the `devices-*` scenes plug in: the fixture's SANDISK,
 /// unmounted until the scene mounts it.
 fn sandisk(root: &Path, view: &str) -> crate::devices::FakeDrive {
-    if view.starts_with("devices-luks") {
+    if view.starts_with("devices-luks") || view == "dialog-tab-unlock" {
         return luks_sandisk(root, view);
     }
     let mut d = crate::devices::FakeDrive::stick(
@@ -317,6 +322,15 @@ fn luks_scene(ui: &AppWindow, view: &str, fake: &crate::devices::FakeDevices) ->
             open_dialog(ui)?;
             if ui.get_overlay() != "unlock-live" {
                 return fail(format!("overlay {:?}", ui.get_overlay()));
+            }
+        }
+        // Tab once from the field: the eye takes the ring.
+        "dialog-tab-unlock" => {
+            open_dialog(ui)?;
+            type_field(ui, "correct");
+            type_field(ui, "\t");
+            if ui.get_unlock_focus() != 1 {
+                return fail(format!("focus {}, want the eye", ui.get_unlock_focus()));
             }
         }
         "devices-luks-cancel" => {
@@ -908,7 +922,7 @@ fn device_scene(
     fake: &crate::devices::FakeDevices,
 ) -> Result<()> {
     use crate::ops::{Job, JobKind};
-    if view.starts_with("devices-luks") {
+    if view.starts_with("devices-luks") || view == "dialog-tab-unlock" {
         return luks_scene(ui, view, fake);
     }
     let stick = root.join("media/sky/SANDISK");
@@ -1243,7 +1257,7 @@ fn paint_in(
     }
     // The device scenes plug SANDISK in through the fake backend instead.
     let fake = crate::devices::FakeDevices::new();
-    let devices = view.starts_with("devices-").then(|| {
+    let devices = (view.starts_with("devices-") || view == "dialog-tab-unlock").then(|| {
         if view != "devices-plugged" {
             fake.plug(sandisk(root, view));
         }
@@ -1502,8 +1516,15 @@ fn paint_in(
         {
             file_scene(&ui, v, size, home)?
         }
-        v if v.starts_with("merge-") => merge_scene(&ui, v, root, home)?,
-        v if v.starts_with("devices-") => device_scene(&ui, v, root, home, &fake)?,
+        v if v.starts_with("merge-") || v == "dialog-tab-conflict" => {
+            merge_scene(&ui, v, root, home)?
+        }
+        v if v.starts_with("devices-") || v == "dialog-tab-unlock" => {
+            device_scene(&ui, v, root, home, &fake)?
+        }
+        v if v.starts_with("menu-") && v.ends_with("-keyboard") || v == "menu-typeahead" => {
+            menu_keys_scene(&ui, v, size)?
+        }
         v if v.starts_with("phones-") => phone_scene(&ui, v, root, home, &fake)?,
         _ => {}
     }
@@ -1668,6 +1689,18 @@ fn merge_scene(ui: &AppWindow, view: &str, root: &Path, home: &Path) -> Result<(
                 ui.get_conflict_apply_label().to_string(),
                 "Apply to all 3 file conflicts",
             )?;
+        }
+        // Shift+Tab twice from the default [Skip]: Cancel, then the
+        // "Apply to all" checkbox, which takes the ring.
+        "dialog-tab-conflict" => {
+            let p = capture(&copy_in(&downloads, &pictures), &|p| {
+                p.kind == ConflictKind::FileFile && p.name == "IMG_0412.jpg"
+            })?;
+            show(p, "Pictures");
+            for _ in 0..2 {
+                ui.invoke_key("\u{19}".into(), false, true, false);
+            }
+            check("focus", ui.get_dialog_focus().to_string(), "4")?;
         }
         "merge-mixed" => {
             let job = Job::new(
@@ -2161,6 +2194,60 @@ pub fn snapshot(ui: &AppWindow, size: (u32, u32), out: &Path) -> Result<()> {
         image::ExtendedColorType::Rgba8,
     )
     .map_err(|e| Error::Message(format!("write {}: {e}", out.display())))?;
+    Ok(())
+}
+
+/// The menu keyboard frames: real keys through the window, the way a
+/// keyboard user opens a menu and moves in it.
+fn menu_keys_scene(ui: &AppWindow, view: &str, size: (u32, u32)) -> Result<()> {
+    // A menu opened under a row needs the list laid out, so the window is
+    // sized and drawn once before the first key, as a user's would be.
+    ui.window()
+        .set_size(slint::PhysicalSize::new(size.0, size.1));
+    ui.show().map_err(|e| Error::Message(e.to_string()))?;
+    ui.window()
+        .take_snapshot()
+        .map_err(|e| Error::Message(e.to_string()))?;
+    let key = |text: &str| ui.invoke_key(text.into(), false, false, false);
+    let down = "\u{F701}";
+    match view {
+        // Menu key on the selected photo, then Down to Rename.
+        "menu-keyboard" | "menu-typeahead" => {
+            select_row(ui, "dune-sunset-0412.jpg");
+            key(app::keys::MENU);
+            if ui.get_overlay() != "menu-file" {
+                return Err(Error::Message(format!("overlay {:?}", ui.get_overlay())));
+            }
+            if view == "menu-keyboard" {
+                for _ in 0..4 {
+                    key(down);
+                }
+                let line = menu_line(ui, "Rename")?;
+                if ui.get_menu_focus() != line {
+                    return Err(Error::Message("Rename isn't focused".into()));
+                }
+            } else {
+                type_keys(ui, "co");
+                let line = menu_line(ui, "Copy")?;
+                if ui.get_menu_focus() != line {
+                    return Err(Error::Message("co didn't land on Copy".into()));
+                }
+            }
+        }
+        // The background menu's preview: Down to Sort by, Right into it.
+        _ => {
+            app::preview_background_menu((240.0, 130.0));
+            for _ in 0..5 {
+                key(down);
+            }
+            key("\u{F703}");
+            if ui.get_menu_sub_line() < 0 || ui.get_menu_sub_focus() != 0 {
+                return Err(Error::Message(
+                    "the submenu didn't open on its first line".into(),
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
