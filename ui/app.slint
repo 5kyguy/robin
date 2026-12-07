@@ -180,6 +180,7 @@ export struct AppRow {
     icon: image,
     has-icon: bool,
     picked: bool,
+    off: bool,
 }
 
 // A shortcut-overlay column under its `t-label` header.
@@ -1504,14 +1505,25 @@ export component AppWindow inherits Window {
     callback ow-move(int);
     callback ow-confirm();
     callback ow-cancel();
-    callback ow-toggle-always();    // Which stop has the keyboard: 0 the field, 1 the eye, 2 [Cancel],
+    callback ow-toggle-always();
+    callback ow-step(bool);
+    callback ow-key-activate(bool);
+    callback ow-button-dir(int);
+    // A click went to a stop: the ring goes. 0 search, 1 list, 2 checkbox, 3 Cancel, 4 Open.
+    callback ow-pointer(int);
+    // The stop with the keyboard, or -1 when the ring is hidden.
+    in property <int> ow-focus: -1;
+    // The current stop even when the ring is hidden, so Tab can move the field's focus.
+    in property <int> ow-stop: 0;
+    // Which stop has the keyboard: 0 the field, 1 the eye, 2 [Cancel],
     // 3 [Unlock]. Tab (true) and Shift+Tab (false) step it in Rust; Enter
     // or Space on a stop off the field press it, with what is typed.
     in property <int> unlock-focus: 0;
     callback unlock-step(bool);
     callback unlock-activate(bool, string);
     // A click went to the field, the eye or a button: the ring goes.
-    callback unlock-pointer();    in property <bool> toast-open: false;
+    callback unlock-pointer();
+    in property <bool> toast-open: false;
     // Sticky toasts parked under the one showing now, newest first.
     // At most three are drawn in full (one when the window is under
     // 600px tall); older ones are counted in parked-more.
@@ -3526,12 +3538,21 @@ export component AppWindow inherits Window {
     // Open with… (DESIGN §4): min(480, window − 32) wide, a focused search
     // field, RECOMMENDED and OTHER APPS under `t-label` headers, then
     // [Always use for …] at the left of [Cancel] [Open]. Up and Down move
-    // the pick, Enter opens it, Esc cancels. Tab stays in the field.
+    // the pick, Enter opens it, Esc cancels. Tab walks the stops.
     if !harness && (overlay == "open-with" || overlay == "open-with-live"): Rectangle {
         property <bool> live: overlay == "open-with-live";
+        // Ring after keyboard use only (`ow-focus`); `ow-stop` is the
+        // current stop even after a click, so the field can give up focus.
+        property <int> at: root.ow-focus;
+        property <int> stop: root.ow-stop;
+        changed stop => {
+            if live {
+                if stop == 0 { ow-field.focus(); } else { ow-keys.focus(); }
+            }
+        }
         background: #000000.with-alpha(0.6);
         TouchArea { clicked => { if live { root.ow-cancel(); } } }
-        Rectangle {
+        ow-dlg := Rectangle {
             width: min(480px, parent.width - 32px);
             height: min(560px, parent.height - 32px);
             x: (parent.width - self.width) / 2;
@@ -3540,6 +3561,55 @@ export component AppWindow inherits Window {
             border-radius: 10px;
             border-width: 1px;
             border-color: hairline;
+            // Own FocusScope so Tab, Space and the button-row arrows
+            // work when the search field doesn't have the keys.
+            ow-keys := FocusScope {
+                width: 100%;
+                height: 100%;
+                capture-key-pressed(e) => {
+                    if !live { return reject; }
+                    if e.text == Key.Escape {
+                        root.ow-cancel();
+                        return accept;
+                    }
+                    if e.text == Key.Tab {
+                        root.ow-step(true);
+                        return accept;
+                    }
+                    if e.text == Key.Backtab {
+                        root.ow-step(false);
+                        return accept;
+                    }
+                    if e.text == Key.UpArrow && (stop == 0 || stop == 1) {
+                        root.ow-move(-1);
+                        return accept;
+                    }
+                    if e.text == Key.DownArrow && (stop == 0 || stop == 1) {
+                        root.ow-move(1);
+                        return accept;
+                    }
+                    if e.text == Key.LeftArrow {
+                        if stop == 0 { return reject; }
+                        if stop == 3 || stop == 4 { root.ow-button-dir(-1); }
+                        return accept;
+                    }
+                    if e.text == Key.RightArrow {
+                        if stop == 0 { return reject; }
+                        if stop == 3 || stop == 4 { root.ow-button-dir(1); }
+                        return accept;
+                    }
+                    if e.text == " " {
+                        if stop == 0 { return reject; }
+                        root.ow-key-activate(false);
+                        return accept;
+                    }
+                    if e.text == Key.Return {
+                        root.ow-key-activate(true);
+                        return accept;
+                    }
+                    if stop != 0 { return accept; }
+                    return reject;
+                }
             TouchArea { }
             Text { text: root.ow-title; x: 20px; y: 18px; width: parent.width - 40px; height: 22px; font-size: 13px; font-weight: 700; color: text; overflow: elide; vertical-alignment: center; }
             Rectangle {
@@ -3549,59 +3619,41 @@ export component AppWindow inherits Window {
                 height: 36px;
                 border-radius: 6px;
                 background: bg;
-                border-width: 2px;
-                border-color: accent;
-                ow-keys := FocusScope {
+                // 2px accent while the field has the stop, like Unlock.
+                // The ring after a click is still the field's own border,
+                // not a dialog focus_ring on a button or the checkbox.
+                border-width: stop == 0 ? 2px : 1px;
+                border-color: stop == 0 ? accent : line;
+                TouchArea { clicked => { if live { root.ow-pointer(0); ow-field.focus(); } } }
+                ow-field := TextInput {
                     x: 10px;
                     width: parent.width - 20px;
                     height: parent.height;
-                    capture-key-pressed(e) => {
-                        if e.text == Key.Escape {
-                            root.ow-cancel();
-                            return accept;
+                    text: root.ow-query;
+                    accessible-label: "Search apps";
+                    font-size: 12px;
+                    color: text;
+                    selection-background-color: accent.with-alpha(0.45);
+                    selection-foreground-color: text;
+                    vertical-alignment: center;
+                    single-line: true;
+                    read-only: !live;
+                    init => {
+                        if live {
+                            self.focus();
                         }
-                        if e.text == Key.UpArrow {
-                            root.ow-move(-1);
-                            return accept;
-                        }
-                        if e.text == Key.DownArrow {
-                            root.ow-move(1);
-                            return accept;
-                        }
-                        // Tab would hand the keys to the window behind.
-                        if e.text == Key.Tab || e.text == Key.Backtab {
-                            return accept;
-                        }
-                        return reject;
                     }
-                    ow-field := TextInput {
-                        width: parent.width;
-                        height: parent.height;
-                        text: root.ow-query;
-                        accessible-label: "Search apps";
-                        font-size: 12px;
-                        color: text;
-                        selection-background-color: accent.with-alpha(0.45);
-                        selection-foreground-color: text;
-                        vertical-alignment: center;
-                        single-line: true;
-                        read-only: !live;
-                        init => {
-                            if live {
-                                self.focus();
-                            }
-                        }
-                        edited => { root.ow-search(self.text); }
-                        accepted => { root.ow-confirm(); }
-                    }
-                    if ow-field.text == "": Text {
-                        text: "Search apps";
-                        width: parent.width;
-                        height: parent.height;
-                        font-size: 12px;
-                        color: muted;
-                        vertical-alignment: center;
-                    }
+                    edited => { root.ow-search(self.text); }
+                    accepted => { root.ow-key-activate(true); }
+                }
+                if ow-field.text == "": Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text: "Search apps";
+                    font-size: 12px;
+                    color: muted;
+                    vertical-alignment: center;
                 }
             }
             ow-list := Flickable {
@@ -3637,7 +3689,8 @@ export component AppWindow inherits Window {
                         }
                         if !r.header: Rectangle {
                             border-radius: 6px;
-                            background: r.picked ? selected : (ow-touch.has-hover ? hover : transparent);
+                            opacity: r.off ? 0.42 : 1;
+                            background: !r.off && r.picked ? selected : (!r.off && ow-touch.has-hover ? hover : transparent);
                             accessible-role: list-item;
                             accessible-label: r.name;
                             if r.has-icon: Image {
@@ -3689,9 +3742,9 @@ export component AppWindow inherits Window {
                                 }
                             }
                             ow-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { if live { root.ow-pick(i); } }
-                                double-clicked => { if live { root.ow-activate(i); } }
+                                mouse-cursor: r.off ? MouseCursor.default : MouseCursor.pointer;
+                                clicked => { if live && !r.off { root.ow-pointer(1); root.ow-pick(i); } }
+                                double-clicked => { if live && !r.off { root.ow-pointer(1); root.ow-activate(i); } }
                             }
                         }
                     }
@@ -3708,14 +3761,15 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                 }
             }
-            // A thin thumb, only when there is more than fits.
+            // Thin muted thumb, only while the list overflows, same as
+            // the #45 toast-stack scrollbar.
             if ow-lines.preferred-height > ow-list.height: Rectangle {
                 x: parent.width - 8px;
                 y: ow-list.y + (-ow-list.viewport-y) / (ow-lines.preferred-height - ow-list.height) * (ow-list.height - self.height);
                 width: 3px;
                 height: max(24px, ow-list.height * ow-list.height / ow-lines.preferred-height);
-                border-radius: 2px;
-                background: text.with-alpha(0.25);
+                border-radius: 1.5px;
+                background: muted;
             }
             Rectangle {
                 x: 20px;
@@ -3737,10 +3791,19 @@ export component AppWindow inherits Window {
                             width: 14px;
                             height: 14px;
                             border-radius: 2px;
-                            border-color: line;
-                            border-width: 1px;
+                            border-color: at == 2 ? accent : line;
+                            border-width: at == 2 ? 2px : 1px;
                             background: root.ow-always ? accent : transparent;
                             if root.ow-always: Text { text: "󰄬"; font-size: 12px; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        if at == 2: Rectangle {
+                            x: -4px;
+                            y: 5px;
+                            width: 22px;
+                            height: 22px;
+                            border-radius: 4px;
+                            border-width: 2px;
+                            border-color: accent;
                         }
                         Text {
                             x: 22px;
@@ -3752,21 +3815,24 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                             overflow: elide;
                         }
-                        TouchArea { mouse-cursor: pointer; clicked => { if live { root.ow-toggle-always(); } } }
+                        TouchArea { mouse-cursor: pointer; clicked => { if live { root.ow-pointer(2); root.ow-toggle-always(); } } }
                     }
                     StateButton {
                         label: "Cancel";
+                        ring: at == 3;
                         ink: root.text; line-ink: root.line; accent: root.accent; on-accent: root.on-accent; hover-bg: root.hover;
-                        clicked => { if live { root.ow-cancel(); } }
+                        clicked => { if live { root.ow-pointer(3); root.ow-cancel(); } }
                     }
                     StateButton {
                         label: "Open";
                         primary: true;
+                        ring: at == 4;
                         opacity: root.ow-can-open ? 1 : 0.42;
                         ink: root.text; line-ink: root.line; accent: root.accent; on-accent: root.on-accent; hover-bg: root.hover;
-                        clicked => { if live && root.ow-can-open { root.ow-confirm(); } }
+                        clicked => { if live && root.ow-can-open { root.ow-pointer(4); root.ow-confirm(); } }
                     }
                 }
+            }
             }
         }
     }

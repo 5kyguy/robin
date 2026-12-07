@@ -158,6 +158,8 @@ pub enum Action {
     /// Not done, and why: a `warning` toast (a phone's top folder takes no
     /// files, its storages can't be deleted).
     Refuse(String),
+    /// A failed launch, or a saved default that can't run: a `danger` toast.
+    Danger(String),
     /// A rename left the item under this hidden name: a danger toast
     /// that stays, naming it, then a reread.
     Stranded(OsString),
@@ -830,15 +832,12 @@ impl Controller {
         Some(Action::Player(cmd))
     }
 
-    /// Hand the open item to the desktop's default app (xdg-open): the
-    /// top bar's open-with, and the way out for files Robin can't show
-    /// or play.
+    /// Hand the open item to Robin's saved default, else the desktop's
+    /// (xdg-open): the top bar's open-with, and the way out for files
+    /// Robin can't show or play.
     pub fn viewer_external(&self) -> Action {
         match self.viewer.as_ref() {
-            Some(v) => Action::Launch(crate::delegate::argv(
-                crate::delegate::Handoff::Default,
-                &self.dir.join(v.current()),
-            )),
+            Some(v) => self.open_preferred(&self.dir.join(v.current())),
             None => Action::None,
         }
     }
@@ -2682,17 +2681,28 @@ impl Controller {
             return Action::Navigate(path);
         }
         match self.open_viewer(name) {
-            Action::None => Action::Launch(self.default_argv(&path)),
+            Action::None => self.open_preferred(&path),
             a => a,
         }
     }
 
-    /// How a double-click hands a file to another app: Robin's own
-    /// default for its type if one is saved (and installed), else the
-    /// desktop's opener.
-    fn default_argv(&self, path: &Path) -> Vec<OsString> {
-        crate::apps::saved_default_argv(&self.env.apps, path)
-            .unwrap_or_else(|| crate::delegate::argv(crate::delegate::Handoff::Default, path))
+    /// How a double-click or the viewer's open-with button starts a
+    /// file Robin doesn't view: Robin's saved default, else the
+    /// desktop's, else `xdg-open`. A terminal app with no terminal is
+    /// a danger toast, not a silent fallback.
+    fn open_preferred(&self, path: &Path) -> Action {
+        match crate::apps::preferred_argv(&self.env.apps, path) {
+            Ok(Some(argv)) => Action::Launch(argv),
+            Ok(None) => Action::Launch(crate::delegate::argv(
+                crate::delegate::Handoff::Default,
+                path,
+            )),
+            Err((app, why)) => Action::Danger(open_with::failed_text(
+                &path.file_name().unwrap_or_default().to_string_lossy(),
+                &app,
+                &why,
+            )),
+        }
     }
 
     /// Why the selection can't be renamed here, if it can't.
@@ -5935,6 +5945,42 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         }
     });
     let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_ow_step({
+        let ui = ui.as_weak();
+        let st = st.clone();
+        move |forward| {
+            if let Some(ui) = ui.upgrade() {
+                open_with::step_focus(&ui, &st, forward);
+            }
+        }
+    });
+    ui.on_ow_key_activate({
+        let ui = ui.as_weak();
+        let st = st.clone();
+        move |enter| {
+            if let Some(ui) = ui.upgrade() {
+                open_with::key_activate(&ui, &st, enter);
+            }
+        }
+    });
+    ui.on_ow_button_dir({
+        let ui = ui.as_weak();
+        let st = st.clone();
+        move |delta| {
+            if let Some(ui) = ui.upgrade() {
+                open_with::button_dir(&ui, &st, delta);
+            }
+        }
+    });
+    ui.on_ow_pointer({
+        let ui = ui.as_weak();
+        let st = st.clone();
+        move |stop| {
+            if let Some(ui) = ui.upgrade() {
+                open_with::pointer(&ui, &st, stop);
+            }
+        }
+    });
     ui.on_ow_toggle_always(move || {
         if let Some(ui) = w2.upgrade() {
             open_with::toggle_always(&ui, &st2);
@@ -8484,7 +8530,7 @@ fn redraw(ui: &AppWindow, s: &State) {
         }
         None if s.open_with.is_some() => {
             if let Some(ow) = &s.open_with {
-                open_with::sync(ui, ow);
+                open_with::sync(ui, ow, ctl.kbd);
             }
             ui.set_overlay("open-with-live".into());
         }
@@ -8849,6 +8895,7 @@ fn apply(ui: &AppWindow, st: &Shared, action: Action) {
         }
         Action::ClearThumbs(cache) => clear_thumbs(ui, st, cache),
         Action::Refuse(why) => show_toast(ui, st, "warning", why, Vec::new(), false, ""),
+        Action::Danger(why) => show_toast(ui, st, "danger", why, Vec::new(), false, ""),
         Action::Stranded(hidden) => {
             redraw(ui, &st.borrow());
             // The hidden name is long: it gets the toast's pinned line,
@@ -13040,11 +13087,11 @@ mod tests {
         let list = seed_apps(&mut c);
         let before = fs::read(&list).unwrap();
         let pdf: OsString = "doc.pdf".into();
-        let xdg = Action::Launch(vec!["xdg-open".into(), c.dir.join("doc.pdf").into()]);
+        let system = Action::Launch(vec!["other".into(), c.dir.join("doc.pdf").into()]);
         assert_eq!(
             c.open_item(&pdf),
-            xdg,
-            "nothing saved: the desktop's opener"
+            system,
+            "nothing saved: the desktop's default, not xdg-open"
         );
         crate::apps::save_default(&c.env.apps, "application/pdf", "reader.desktop").unwrap();
         assert_eq!(
@@ -13057,9 +13104,75 @@ mod tests {
             before,
             "the desktop's file is untouched"
         );
-        // An app that has since been uninstalled falls back.
+        // An app that has since been uninstalled falls back to the system default.
         crate::apps::save_default(&c.env.apps, "application/pdf", "gone.desktop").unwrap();
-        assert_eq!(c.open_item(&pdf), xdg);
+        assert_eq!(c.open_item(&pdf), system);
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn the_viewers_open_button_uses_the_same_default_as_a_double_click() {
+        let mut c = setup("viewer-open-default");
+        let _list = seed_apps(&mut c);
+        // PDF isn't something the viewer shows, so a still is used, with
+        // a saved default for JPEG that the button must follow.
+        let share = c.env.apps.data_home.clone().unwrap();
+        std::fs::write(
+            share.join("mime/globs2"),
+            "50:application/pdf:*.pdf\n50:image/jpeg:*.jpg\n",
+        )
+        .unwrap();
+        std::fs::write(
+            share.join("applications/gimp.desktop"),
+            "[Desktop Entry]\nType=Application\nName=GIMP\nExec=gimp %F\nMimeType=image/jpeg;\n",
+        )
+        .unwrap();
+        c.open_viewer(&"a.jpg".into());
+        assert_eq!(
+            c.viewer_external(),
+            Action::Launch(vec!["xdg-open".into(), c.dir.join("a.jpg").into()]),
+            "nothing saved: the desktop's opener"
+        );
+        crate::apps::save_default(&c.env.apps, "image/jpeg", "gimp.desktop").unwrap();
+        assert_eq!(
+            c.viewer_external(),
+            Action::Launch(vec!["gimp".into(), c.dir.join("a.jpg").into()]),
+            "the viewer's button follows Robin's saved default"
+        );
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn a_saved_terminal_default_is_a_danger_toast_without_a_terminal() {
+        let mut c = setup("open-term-default");
+        let _list = seed_apps(&mut c);
+        let share = c.env.apps.data_home.clone().unwrap();
+        fs::write(
+            share.join("applications/vim.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Vim\nExec=vim %F\nTerminal=true\nMimeType=application/pdf;\n",
+        )
+        .unwrap();
+        crate::apps::save_default(&c.env.apps, "application/pdf", "vim.desktop").unwrap();
+        let pdf: OsString = "doc.pdf".into();
+        assert_eq!(
+            c.open_item(&pdf),
+            Action::Danger(open_with::failed_text(
+                "doc.pdf",
+                "Vim",
+                crate::apps::NO_TERMINAL
+            )),
+            "no silent fallback to xdg-open"
+        );
+        c.env.apps.terminal = Some("kitty".into());
+        assert_eq!(
+            c.open_item(&pdf),
+            Action::Launch(vec![
+                "kitty".into(),
+                "-e".into(),
+                "vim".into(),
+                c.dir.join("doc.pdf").into()
+            ])
+        );
         let _ = fs::remove_dir_all(c.env.home.unwrap());
     }
 

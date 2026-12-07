@@ -1529,7 +1529,8 @@ fn paint_in(
         }
         v if v.starts_with("menu-") && v.ends_with("-keyboard") || v == "menu-typeahead" => {
             menu_keys_scene(&ui, v, size)?
-        }        v if v.starts_with("phones-") => phone_scene(&ui, v, root, home, &fake)?,
+        }
+        v if v.starts_with("phones-") => phone_scene(&ui, v, root, home, &fake)?,
         _ => {}
     }
     scroll_parked_stack(&ui, view);
@@ -2238,7 +2239,7 @@ fn open_with_scene(ui: &AppWindow, view: &str, home: &Path) -> Result<()> {
     if p.default.as_deref() != Some("Image Viewer") || p.picked.is_some() || ui.get_ow_can_open() {
         return bad("start", format!("{p:?}"));
     }
-    if p.always_label != "Always use for JPEG image" {
+    if p.always_label != "Always use for every JPEG image" {
         return bad("label", p.always_label);
     }
     // Enter with nothing picked does nothing.
@@ -2269,7 +2270,7 @@ fn open_with_scene(ui: &AppWindow, view: &str, home: &Path) -> Result<()> {
             {
                 return bad("search", format!("{:?}", p.lines));
             }
-            app::open_with_step(1);
+            // Typing already highlights the top match.
             picked("GIMP")?;
         }
         "open-with-empty" => {

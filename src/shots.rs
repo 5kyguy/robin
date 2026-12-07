@@ -70,10 +70,17 @@ fn open_with_mock(ui: &AppWindow, view: &str) {
                     header: false,
                     name: c.app.name.as_str().into(),
                     generic: c.app.generic.as_str().into(),
-                    tag: if c.is_default { "Default" } else { "" }.into(),
+                    tag: if let Some(why) = &c.off {
+                        why.as_str().into()
+                    } else if c.is_default {
+                        "Default".into()
+                    } else {
+                        "".into()
+                    },
                     has_icon: image.is_some(),
                     icon: image.unwrap_or_default(),
                     picked: picked == Some(i),
+                    off: c.off.is_some(),
                 }
             }
         })

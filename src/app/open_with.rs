@@ -8,11 +8,19 @@ use slint::{ModelRc, SharedPixelBuffer, VecModel};
 
 use super::{redraw, run_device, show_toast, spawn_argv, AppWindow, Shared, State};
 use crate::apps::{Chooser, Icon, Line};
+use crate::focus::tab_step;
 use crate::AppRow;
 
 /// Heights of the list's lines, mirrored by `ow-lines` in app.slint.
 const APP_H: f32 = 36.0;
 const HEAD_H: f32 = 28.0;
+
+/// Tab order (DESIGN §4): search, list, Always use, [Cancel], [Open].
+pub const OW_SEARCH: i32 = 0;
+pub const OW_LIST: i32 = 1;
+pub const OW_ALWAYS: i32 = 2;
+pub const OW_CANCEL: i32 = 3;
+pub const OW_OPEN: i32 = 4;
 
 /// The open dialog.
 pub(super) struct OpenWith {
@@ -31,6 +39,8 @@ pub(super) struct OpenWith {
     reveal: i32,
     reveal_y: f32,
     opened: Cell<bool>,
+    /// The stop with the keyboard, in reading order.
+    focus: i32,
 }
 
 impl OpenWith {
@@ -49,7 +59,56 @@ impl OpenWith {
             reveal: 0,
             reveal_y: 0.0,
             opened: Cell::new(false),
+            focus: OW_SEARCH,
         }
+    }
+
+    /// [Open] can run: a picked app that isn't greyed out.
+    fn can_open(&self) -> bool {
+        self.picked
+            .is_some_and(|i| self.chooser.choices.get(i).is_some_and(|c| c.off.is_none()))
+    }
+
+    /// The stops Tab can reach. [Open] is skipped while it is disabled.
+    fn stops(&self) -> Vec<i32> {
+        if self.can_open() {
+            vec![OW_SEARCH, OW_LIST, OW_ALWAYS, OW_CANCEL, OW_OPEN]
+        } else {
+            vec![OW_SEARCH, OW_LIST, OW_ALWAYS, OW_CANCEL]
+        }
+    }
+
+    fn tab(&mut self, forward: bool) {
+        self.focus = tab_step(&self.stops(), self.focus, forward);
+    }
+
+    /// Listed app lines that can be picked, for arrows and type-to-open.
+    fn enabled_lines(&self) -> Vec<usize> {
+        self.lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| match l {
+                Line::App(c)
+                    if self
+                        .chooser
+                        .choices
+                        .get(*c)
+                        .is_some_and(|a| a.off.is_none()) =>
+                {
+                    Some(i)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn first_enabled(&self) -> Option<usize> {
+        self.enabled_lines()
+            .first()
+            .and_then(|&line| match self.lines[line] {
+                Line::App(i) => Some(i),
+                _ => None,
+            })
     }
 
     /// The picked choice's line, if it is listed.
@@ -73,7 +132,12 @@ impl OpenWith {
     fn set_query(&mut self, text: &str) {
         self.query = text.to_string();
         self.lines = self.chooser.lines(text);
-        if self.picked_line().is_none() {
+        if !text.trim().is_empty() {
+            self.picked = self.first_enabled();
+        } else if self.picked.is_some_and(|i| {
+            self.picked_line().is_none()
+                || self.chooser.choices.get(i).is_some_and(|c| c.off.is_some())
+        }) {
             self.picked = None;
         }
         self.rev += 1;
@@ -84,13 +148,7 @@ impl OpenWith {
     /// Up (-1) or Down (+1): the previous or next listed app, wrapping.
     /// With nothing picked, Down takes the first and Up the last.
     fn step_by(&mut self, delta: i32) {
-        let apps: Vec<usize> = self
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| matches!(l, Line::App(_)))
-            .map(|(i, _)| i)
-            .collect();
+        let apps = self.enabled_lines();
         if apps.is_empty() {
             return;
         }
@@ -109,6 +167,20 @@ impl OpenWith {
         self.rev += 1;
         self.reveal_y = self.y_of(line);
         self.reveal += 1;
+    }
+
+    /// ←/→ between the two buttons. Leaves other stops alone.
+    fn move_button(&mut self, delta: i32) {
+        let buttons: Vec<i32> = if self.can_open() {
+            vec![OW_CANCEL, OW_OPEN]
+        } else {
+            vec![OW_CANCEL]
+        };
+        let Some(at) = buttons.iter().position(|&b| b == self.focus) else {
+            return;
+        };
+        let next = (at as i32 + delta).rem_euclid(buttons.len() as i32) as usize;
+        self.focus = buttons[next];
     }
 
     fn empty_text(&self) -> String {
@@ -138,10 +210,17 @@ impl OpenWith {
                         header: false,
                         name: c.app.name.as_str().into(),
                         generic: c.app.generic.as_str().into(),
-                        tag: if c.is_default { "Default" } else { "" }.into(),
+                        tag: if c.off.is_some() {
+                            c.off.clone().unwrap().into()
+                        } else if c.is_default {
+                            "Default".into()
+                        } else {
+                            "".into()
+                        },
                         has_icon: image.is_some(),
                         icon: image.unwrap_or_default(),
                         picked: self.picked == Some(i),
+                        off: c.off.is_some(),
                     }
                 }
             })
@@ -165,7 +244,7 @@ fn image_of(icon: &Icon) -> Option<slint::Image> {
 
 /// Put the dialog's state in the window. The search field keeps what is
 /// typed, so its text is set only when the dialog first shows.
-pub(super) fn sync(ui: &AppWindow, ow: &OpenWith) {
+pub(super) fn sync(ui: &AppWindow, ow: &OpenWith, kbd: bool) {
     if !ow.opened.replace(true) {
         ui.set_ow_query(ow.query.as_str().into());
     }
@@ -177,8 +256,12 @@ pub(super) fn sync(ui: &AppWindow, ow: &OpenWith) {
         ui.set_ow_reveal_y(ow.reveal_y);
         ui.set_ow_reveal(ow.reveal);
     }
-    ui.set_ow_can_open(ow.picked.is_some());
+    ui.set_ow_can_open(ow.can_open());
     ui.set_ow_always(ow.always);
+    // The ring shows after keyboard use only; -1 draws none. `ow-stop`
+    // still names the current stop so Tab can move TextInput focus.
+    ui.set_ow_focus(if kbd { ow.focus } else { -1 });
+    ui.set_ow_stop(ow.focus);
 }
 
 /// Open with… on `path`: read the apps and the file's type on a worker,
@@ -229,8 +312,11 @@ pub(super) fn search(ui: &AppWindow, st: &Shared, text: &str) {
 pub(super) fn pick(ui: &AppWindow, st: &Shared, line: usize) {
     let hit = with_open(st, |ow| {
         if let Some(Line::App(i)) = ow.lines.get(line).copied() {
-            ow.picked = Some(i);
-            ow.rev += 1;
+            if ow.chooser.choices.get(i).is_some_and(|c| c.off.is_none()) {
+                ow.picked = Some(i);
+                ow.focus = OW_LIST;
+                ow.rev += 1;
+            }
         }
     });
     if hit {
@@ -248,9 +334,67 @@ pub(super) fn step(ui: &AppWindow, st: &Shared, delta: i32) {
 }
 
 pub(super) fn toggle_always(ui: &AppWindow, st: &Shared) {
-    if with_open(st, |ow| ow.always = !ow.always) {
+    if with_open(st, |ow| {
+        ow.always = !ow.always;
+        ow.focus = OW_ALWAYS;
+    }) {
         redraw(ui, &st.borrow());
     }
+}
+
+/// Tab (`forward`) or Shift+Tab: the next stop in reading order.
+pub(super) fn step_focus(ui: &AppWindow, st: &Shared, forward: bool) {
+    {
+        let mut s = st.borrow_mut();
+        s.ctl.kbd = true;
+        if let Some(ow) = s.open_with.as_mut() {
+            ow.tab(forward);
+        }
+    }
+    redraw(ui, &st.borrow());
+}
+
+/// ←/→, only between [Cancel] and [Open]. Anywhere else this is ignored.
+pub(super) fn button_dir(ui: &AppWindow, st: &Shared, delta: i32) {
+    {
+        let mut s = st.borrow_mut();
+        s.ctl.kbd = true;
+        let Some(ow) = s.open_with.as_mut() else {
+            return;
+        };
+        ow.move_button(delta);
+    }
+    redraw(ui, &st.borrow());
+}
+
+/// Enter (`enter`) or Space off the search field. Space toggles the
+/// checkbox or presses a focused button; Enter presses the focused
+/// button, and anywhere else presses [Open] if it can.
+pub(super) fn key_activate(ui: &AppWindow, st: &Shared, enter: bool) {
+    let focus = {
+        let mut s = st.borrow_mut();
+        s.ctl.kbd = true;
+        s.open_with.as_ref().map_or(OW_SEARCH, |ow| ow.focus)
+    };
+    match (focus, enter) {
+        (OW_ALWAYS, false) => toggle_always(ui, st),
+        (OW_CANCEL, _) => cancel(ui, st),
+        (OW_OPEN, _) => confirm(ui, st),
+        (_, true) => confirm(ui, st),
+        _ => redraw(ui, &st.borrow()),
+    }
+}
+
+/// A click went to a stop: the ring goes, and that stop has the cursor.
+pub(super) fn pointer(ui: &AppWindow, st: &Shared, stop: i32) {
+    {
+        let mut s = st.borrow_mut();
+        s.ctl.pointer_used();
+        if let Some(ow) = s.open_with.as_mut() {
+            ow.focus = stop;
+        }
+    }
+    redraw(ui, &st.borrow());
 }
 
 /// Esc, [Cancel] or a click outside: close, and give the keys back.
@@ -275,6 +419,9 @@ pub(super) fn confirm(ui: &AppWindow, st: &Shared) {
     let Some((argv, file, app, remember, dirs)) = ({
         let s = st.borrow();
         s.open_with.as_ref().and_then(|ow| {
+            if !ow.can_open() {
+                return None;
+            }
             let i = ow.picked?;
             let c = &ow.chooser.choices[i];
             Some((
@@ -502,13 +649,22 @@ mod tests {
         assert_eq!(ow.rows().len(), 2, "one header, one app");
         assert_eq!(ow.reveal_y, 0.0, "back at the top");
         ow.set_query("zeta");
-        assert!(ow.picked.is_none(), "GIMP is hidden, so nothing is picked");
+        assert_eq!(
+            name(&ow).as_deref(),
+            Some("Zeta"),
+            "a non-empty search highlights the top match"
+        );
         ow.set_query("gimpp");
         assert!(ow.rows().is_empty());
+        assert!(ow.picked.is_none(), "no match: nothing is picked");
         assert_eq!(ow.empty_text(), "No apps match \"gimpp\"");
         ow.step_by(1);
         assert!(ow.picked.is_none(), "nothing to step to");
         ow.set_query("");
+        assert!(
+            ow.picked.is_none(),
+            "clearing the search keeps nothing picked"
+        );
         assert_eq!(ow.rows().len(), 6);
     }
 
@@ -524,5 +680,122 @@ mod tests {
             "Couldn't open IMG_0412.jpg with GIMP: No such file or directory"
         );
         assert_eq!(reason(&std::io::Error::other("plain")), "plain");
+    }
+
+    #[test]
+    fn typing_highlights_the_top_match_and_enter_opens_it() {
+        let (mut ow, _t) = open_with("enter-match");
+        assert!(ow.picked.is_none());
+        assert!(!ow.can_open(), "Enter does nothing with nothing picked");
+        ow.set_query("gim");
+        assert_eq!(name(&ow).as_deref(), Some("GIMP"));
+        assert!(ow.can_open(), "Enter would open the top match");
+        ow.set_query("");
+        assert_eq!(
+            name(&ow).as_deref(),
+            Some("GIMP"),
+            "clearing the search keeps a still-listed pick"
+        );
+    }
+
+    #[test]
+    fn tab_walks_the_stops_in_reading_order_and_wraps() {
+        let (mut ow, _t) = open_with("tab");
+        assert_eq!(ow.focus, OW_SEARCH);
+        assert_eq!(
+            ow.stops(),
+            [OW_SEARCH, OW_LIST, OW_ALWAYS, OW_CANCEL],
+            "[Open] is skipped until a row is picked"
+        );
+        let mut seen = vec![ow.focus];
+        for _ in 0..4 {
+            ow.tab(true);
+            seen.push(ow.focus);
+        }
+        assert_eq!(
+            seen,
+            [OW_SEARCH, OW_LIST, OW_ALWAYS, OW_CANCEL, OW_SEARCH],
+            "Tab wraps"
+        );
+        ow.tab(false);
+        assert_eq!(ow.focus, OW_CANCEL, "Shift+Tab reverses");
+        ow.step_by(1);
+        assert!(ow.can_open());
+        assert_eq!(
+            ow.stops(),
+            [OW_SEARCH, OW_LIST, OW_ALWAYS, OW_CANCEL, OW_OPEN]
+        );
+        ow.focus = OW_CANCEL;
+        ow.tab(true);
+        assert_eq!(ow.focus, OW_OPEN);
+        ow.tab(true);
+        assert_eq!(ow.focus, OW_SEARCH, "wraps past [Open]");
+        ow.tab(false);
+        assert_eq!(ow.focus, OW_OPEN);
+    }
+
+    #[test]
+    fn space_toggles_the_checkbox_and_arrows_move_only_the_buttons() {
+        let (mut ow, _t) = open_with("keys");
+        ow.focus = OW_SEARCH;
+        ow.move_button(1);
+        assert_eq!(ow.focus, OW_SEARCH, "arrows in the field stay put");
+        ow.focus = OW_LIST;
+        ow.move_button(1);
+        assert_eq!(ow.focus, OW_LIST, "arrows on the list stay put");
+        ow.focus = OW_ALWAYS;
+        ow.move_button(1);
+        assert_eq!(ow.focus, OW_ALWAYS, "arrows never jump to a button");
+        ow.focus = OW_CANCEL;
+        ow.move_button(1);
+        assert_eq!(ow.focus, OW_CANCEL, "[Open] is off, so Cancel stays");
+        ow.step_by(1);
+        ow.focus = OW_CANCEL;
+        ow.move_button(1);
+        assert_eq!(ow.focus, OW_OPEN);
+        ow.move_button(1);
+        assert_eq!(ow.focus, OW_CANCEL, "the button row wraps");
+        ow.move_button(-1);
+        assert_eq!(ow.focus, OW_OPEN);
+    }
+
+    #[test]
+    fn arrows_skip_a_disabled_app() {
+        let (_ow, t) = open_with("skip-off");
+        let apps = t.0.join("share/applications");
+        std::fs::write(
+            apps.join("vim.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Vim\nExec=vim %F\nTerminal=true\nMimeType=image/jpeg;\n",
+        )
+        .unwrap();
+        let dirs = AppDirs {
+            data_home: Some(t.0.join("share")),
+            config_home: Some(t.0.join("config")),
+            ..Default::default()
+        };
+        let mut ow = OpenWith::new(Chooser::build(&dirs, &t.0.join("IMG_0412.jpg")));
+        let names: Vec<_> = ow
+            .rows()
+            .iter()
+            .filter(|r| !r.header)
+            .map(|r| (r.name.to_string(), r.off))
+            .collect();
+        assert!(
+            names.iter().any(|(n, off)| n == "Vim" && *off),
+            "Vim is listed and disabled: {names:?}"
+        );
+        ow.step_by(1);
+        assert_ne!(name(&ow).as_deref(), Some("Vim"));
+        let start = name(&ow).unwrap();
+        let mut seen = vec![start.clone()];
+        loop {
+            ow.step_by(1);
+            let n = name(&ow).unwrap();
+            if n == start {
+                break;
+            }
+            seen.push(n);
+        }
+        assert!(!seen.iter().any(|n| n == "Vim"), "{seen:?}");
     }
 }

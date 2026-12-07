@@ -39,6 +39,11 @@ pub struct AppDirs {
     pub config_dirs: Vec<PathBuf>,
     /// Locale names to prefer for `Name[xx_YY]`, most specific first.
     pub locales: Vec<String>,
+    /// The terminal that wraps `Terminal=true` apps, and later opens a
+    /// terminal here from the background menu: `$TERMINAL` if it is set
+    /// and installed, else `xdg-terminal-exec` if that is on `PATH`.
+    /// `None` means the row reads [`NO_TERMINAL`].
+    pub terminal: Option<OsString>,
 }
 
 impl AppDirs {
@@ -80,6 +85,7 @@ impl AppDirs {
             config_home: abs(get("XDG_CONFIG_HOME")).or_else(|| under(".config")),
             config_dirs: list(get("XDG_CONFIG_DIRS"), &["/etc/xdg"]),
             locales: locale_candidates(&names),
+            terminal: find_terminal(&get),
         }
     }
 
@@ -274,18 +280,51 @@ fn read_text(path: &Path, cap: usize) -> Option<String> {
 
 /// A missing `TryExec` program means the app is not installed.
 fn tryexec_ok(try_exec: Option<&str>) -> bool {
-    use std::os::unix::fs::PermissionsExt;
     let Some(prog) = try_exec.filter(|p| !p.is_empty()) else {
         return true;
     };
+    command_exists(OsStr::new(prog), std::env::var_os("PATH").as_deref())
+}
+
+/// Why a terminal app (or "Open terminal here") can't run.
+pub const NO_TERMINAL: &str = "No terminal found";
+
+/// The same terminal lookup the background menu will use: `$TERMINAL`
+/// if it is set and installed, else `xdg-terminal-exec` if that is on
+/// `PATH`, else none.
+pub fn find_terminal(get: impl Fn(&str) -> Option<OsString>) -> Option<OsString> {
+    if let Some(t) = get("TERMINAL").filter(|v| !v.is_empty()) {
+        if command_exists(&t, get("PATH").as_deref()) {
+            return Some(t);
+        }
+    }
+    let xdg = OsString::from("xdg-terminal-exec");
+    command_exists(&xdg, get("PATH").as_deref()).then_some(xdg)
+}
+
+/// `prog` is an absolute path, or a name looked up in `path` (`PATH`).
+fn command_exists(prog: &OsStr, path: Option<&OsStr>) -> bool {
+    use std::os::unix::fs::PermissionsExt;
     let ok = |p: &Path| {
         std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     };
-    if prog.contains('/') {
-        return ok(Path::new(prog));
+    let p = Path::new(prog);
+    if p.is_absolute() || prog.to_string_lossy().contains('/') {
+        return ok(p);
     }
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|d| ok(&d.join(prog))))
+    path.is_some_and(|path| std::env::split_paths(path).any(|d| ok(&d.join(prog))))
+}
+
+/// The argv prefix that opens `app` in `terminal`. `xdg-terminal-exec`
+/// takes the command as its arguments; any other `$TERMINAL` is invoked
+/// with `-e`.
+pub fn terminal_argv(terminal: &OsStr, app: &[OsString]) -> Vec<OsString> {
+    let mut out = vec![terminal.to_os_string()];
+    if terminal != "xdg-terminal-exec" {
+        out.push("-e".into());
+    }
+    out.extend_from_slice(app);
+    out
 }
 
 /// One installed app.
@@ -354,7 +393,10 @@ pub fn parse_desktop(text: &str, id: &str, path: &Path, locales: &[String]) -> O
     let list =
         |key: &str| -> Vec<String> { localized(key).map(|v| split_list(&v)).unwrap_or_default() };
     let name = localized("Name").filter(|n| !n.is_empty())?;
-    let exec = keys.get("Exec").filter(|e| !e.trim().is_empty())?.clone();
+    let exec = keys
+        .get("Exec")
+        .filter(|e| !e.trim().is_empty())
+        .map(|e| unescape(e))?;
     let hidden_flag = flag("Hidden");
     Some(Entry {
         app: App {
@@ -454,8 +496,13 @@ impl std::fmt::Display for ExecError {
 ///
 /// An `Exec` without a file code gets no file: that is what the spec
 /// says, and such an app can't take one. `Terminal=true` apps run in
-/// the user's terminal through `xdg-terminal-exec`.
-pub fn exec_argv(app: &App, files: &[PathBuf]) -> Result<Vec<OsString>, ExecError> {
+/// `terminal` (`$TERMINAL` or `xdg-terminal-exec`); without one this
+/// is [`NO_TERMINAL`].
+pub fn exec_argv(
+    app: &App,
+    files: &[PathBuf],
+    terminal: Option<&OsStr>,
+) -> Result<Vec<OsString>, ExecError> {
     let words = split_exec(&app.exec)?;
     // A field code is never the program: `Exec=%f` would run the file.
     if words
@@ -466,7 +513,13 @@ pub fn exec_argv(app: &App, files: &[PathBuf]) -> Result<Vec<OsString>, ExecErro
     }
     let mut out: Vec<OsString> = Vec::new();
     if app.terminal {
-        out.push("xdg-terminal-exec".into());
+        let Some(term) = terminal.filter(|t| !t.is_empty()) else {
+            return Err(ExecError(NO_TERMINAL.to_string()));
+        };
+        out.push(term.to_os_string());
+        if term != "xdg-terminal-exec" {
+            out.push("-e".into());
+        }
     }
     let first = files.first();
     for word in &words {
@@ -582,14 +635,19 @@ fn split_exec(exec: &str) -> Result<Vec<String>, ExecError> {
                 quoted = !quoted;
                 started = true;
             }
-            '\\' if quoted => match chars.next() {
-                Some(n @ ('"' | '`' | '$' | '\\')) => cur.push(n),
-                Some(n) => {
-                    cur.push('\\');
-                    cur.push(n);
+            // Backslash escapes apply in quoted and unquoted words,
+            // after the desktop file's string escapes have been undone.
+            '\\' => {
+                started = true;
+                match chars.next() {
+                    Some(n @ ('"' | '`' | '$' | '\\')) => cur.push(n),
+                    Some(n) => {
+                        cur.push('\\');
+                        cur.push(n);
+                    }
+                    None => cur.push('\\'),
                 }
-                None => cur.push('\\'),
-            },
+            }
             c if c.is_whitespace() && !quoted => {
                 if started {
                     words.push(std::mem::take(&mut cur));
@@ -1064,6 +1122,8 @@ pub struct Choice {
     /// The current default for the file's type.
     pub is_default: bool,
     pub icon: Icon,
+    /// Why this row can't be opened, e.g. [`NO_TERMINAL`].
+    pub off: Option<String>,
 }
 
 /// What the Open with dialog lists for one file, built off the UI thread.
@@ -1077,6 +1137,8 @@ pub struct Chooser {
     /// Recommended apps first (the default leading), then the rest.
     pub choices: Vec<Choice>,
     pub recommended: usize,
+    /// The terminal that wraps `Terminal=true` apps, if any.
+    pub terminal: Option<OsString>,
 }
 
 /// A line of the list: a section header or an app (index into
@@ -1121,10 +1183,12 @@ impl Chooser {
                     .iter()
                     .any(|m| kinds.iter().any(|k| *k == mime_db.canonical(m)));
             let icon = load_icon(dirs, &app.icon);
+            let off = (app.terminal && dirs.terminal.is_none()).then(|| NO_TERMINAL.to_string());
             let choice = Choice {
                 app,
                 is_default,
                 icon,
+                off,
             };
             if wanted {
                 rec.push(choice);
@@ -1146,6 +1210,7 @@ impl Chooser {
             comment,
             choices: rec,
             recommended,
+            terminal: dirs.terminal.clone(),
         }
     }
 
@@ -1175,9 +1240,9 @@ impl Chooser {
         out
     }
 
-    /// "Always use for JPEG image".
+    /// "Always use for every JPEG image".
     pub fn always_label(&self) -> String {
-        format!("Always use for {}", self.comment)
+        format!("Always use for every {}", self.comment)
     }
 
     /// The argv that opens the file with choice `i`.
@@ -1186,13 +1251,21 @@ impl Chooser {
             .choices
             .get(i)
             .ok_or_else(|| ExecError("that app is gone".into()))?;
-        exec_argv(&c.app, std::slice::from_ref(&self.file))
+        if let Some(why) = &c.off {
+            return Err(ExecError(why.clone()));
+        }
+        exec_argv(
+            &c.app,
+            std::slice::from_ref(&self.file),
+            self.terminal.as_deref(),
+        )
     }
 }
 
 /// The argv for opening `file` with Robin's saved default for its type,
 /// if one is saved and the app is still installed. Cheap when nothing
-/// is saved: one small file read, no scan of the apps.
+/// is saved: one small file read, no scan of the apps. A missing
+/// terminal for a terminal app is `None`, same as nothing saved.
 pub fn saved_default_argv(dirs: &AppDirs, file: &Path) -> Option<Vec<OsString>> {
     let robin = DefaultApps::load(&dirs.defaults_path()?);
     if robin.is_empty() {
@@ -1202,12 +1275,37 @@ pub fn saved_default_argv(dirs: &AppDirs, file: &Path) -> Option<Vec<OsString>> 
     let mime = mime_db.detect(file);
     let id = mime_db.names(&mime).iter().find_map(|m| robin.get(m))?;
     let app = dirs.find(id)?;
-    exec_argv(&app, &[file.to_path_buf()]).ok()
+    exec_argv(&app, &[file.to_path_buf()], dirs.terminal.as_deref()).ok()
+}
+
+/// How a double-click or the viewer's open-with button starts a file
+/// Robin doesn't view: Robin's saved default, else the desktop's, else
+/// `xdg-open` (`None`). A terminal app with no terminal is an error,
+/// not a silent fallback.
+pub fn preferred_argv(
+    dirs: &AppDirs,
+    file: &Path,
+) -> Result<Option<Vec<OsString>>, (String, String)> {
+    let robin = dirs
+        .defaults_path()
+        .map(|p| DefaultApps::load(&p))
+        .unwrap_or_default();
+    let mime_db = Mime::load(dirs);
+    let mime = mime_db.detect(file);
+    let names = mime_db.names(&mime);
+    let Some(app) = dirs.default_app(&robin, &names) else {
+        return Ok(None);
+    };
+    match exec_argv(&app, &[file.to_path_buf()], dirs.terminal.as_deref()) {
+        Ok(argv) => Ok(Some(argv)),
+        Err(e) => Err((app.name, e.0)),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -1242,6 +1340,7 @@ mod tests {
                 config_home: Some(self.0.join("home/config")),
                 config_dirs: vec![self.0.join("sys/etc")],
                 locales: Vec::new(),
+                terminal: None,
             }
         }
     }
@@ -1288,7 +1387,7 @@ mod tests {
     #[test]
     fn exec_file_codes_fill_in_paths_and_urls() {
         let f = files(&["/p/a b.jpg", "/p/c.jpg"]);
-        let a = |exec: &str| strs(exec_argv(&app(exec), &f).unwrap());
+        let a = |exec: &str| strs(exec_argv(&app(exec), &f, None).unwrap());
         assert_eq!(a("gimp %f"), ["gimp", "/p/a b.jpg"], "%f is the first file");
         assert_eq!(
             a("gimp %F"),
@@ -1326,7 +1425,7 @@ mod tests {
                 exec: exec.into(),
                 ..app.clone()
             };
-            strs(exec_argv(&with, &f).unwrap())
+            strs(exec_argv(&with, &f, None).unwrap())
         };
         let gimp = app("x");
         assert_eq!(
@@ -1355,7 +1454,7 @@ mod tests {
     #[test]
     fn exec_percent_escapes_and_deprecated_codes() {
         let f = files(&["/p/a.jpg"]);
-        let a = |exec: &str| strs(exec_argv(&app(exec), &f).unwrap());
+        let a = |exec: &str| strs(exec_argv(&app(exec), &f, None).unwrap());
         assert_eq!(a("tool 100%% %f"), ["tool", "100%", "/p/a.jpg"]);
         assert_eq!(a("tool --pct=%%"), ["tool", "--pct=%"]);
         for code in ["%d", "%D", "%n", "%N", "%v", "%m"] {
@@ -1371,7 +1470,7 @@ mod tests {
 
     #[test]
     fn exec_without_files_drops_the_file_codes() {
-        let a = |exec: &str| strs(exec_argv(&app(exec), &[]).unwrap());
+        let a = |exec: &str| strs(exec_argv(&app(exec), &[], None).unwrap());
         assert_eq!(a("gimp %f"), ["gimp"]);
         assert_eq!(a("gimp %F %U --new"), ["gimp", "--new"]);
     }
@@ -1379,7 +1478,7 @@ mod tests {
     #[test]
     fn exec_quoting_follows_the_desktop_entry_rules_and_never_a_shell() {
         let f = files(&["/p/$(touch pwned) `x`; rm -rf *.jpg"]);
-        let a = |exec: &str| strs(exec_argv(&app(exec), &f).unwrap());
+        let a = |exec: &str| strs(exec_argv(&app(exec), &f, None).unwrap());
         // The name is one argument whatever is in it.
         assert_eq!(
             a("gimp %f"),
@@ -1399,9 +1498,12 @@ mod tests {
         assert_eq!(a(r#"a "" b"#), ["a", "", "b"], "an empty quoted word stays");
         // The metacharacters of an Exec line are plain text.
         assert_eq!(a("a | b && c > d"), ["a", "|", "b", "&&", "c", ">", "d"]);
-        assert!(exec_argv(&app(r#"a "unclosed"#), &f).is_err());
-        assert!(exec_argv(&app("   "), &f).is_err());
-        assert!(exec_argv(&app("%f"), &f).is_err(), "no program to run");
+        assert!(exec_argv(&app(r#"a "unclosed"#), &f, None).is_err());
+        assert!(exec_argv(&app("   "), &f, None).is_err());
+        assert!(
+            exec_argv(&app("%f"), &f, None).is_err(),
+            "no program to run"
+        );
     }
 
     #[test]
@@ -1411,8 +1513,24 @@ mod tests {
             ..app("vim %F")
         };
         assert_eq!(
-            strs(exec_argv(&vim, &files(&["/p/a.txt"])).unwrap()),
+            strs(
+                exec_argv(
+                    &vim,
+                    &files(&["/p/a.txt"]),
+                    Some(OsStr::new("xdg-terminal-exec"))
+                )
+                .unwrap()
+            ),
             ["xdg-terminal-exec", "vim", "/p/a.txt"]
+        );
+        assert_eq!(
+            strs(exec_argv(&vim, &files(&["/p/a.txt"]), Some(OsStr::new("kitty"))).unwrap()),
+            ["kitty", "-e", "vim", "/p/a.txt"],
+            "$TERMINAL is invoked with -e"
+        );
+        assert_eq!(
+            exec_argv(&vim, &files(&["/p/a.txt"]), None).unwrap_err().0,
+            NO_TERMINAL
         );
     }
 
@@ -1885,7 +2003,7 @@ mod tests {
         let c = Chooser::build(&dirs, &t.write("pics/IMG_0412.jpg", "x"));
         assert_eq!(c.mime, "image/jpeg");
         assert_eq!(c.comment, "JPEG image");
-        assert_eq!(c.always_label(), "Always use for JPEG image");
+        assert_eq!(c.always_label(), "Always use for every JPEG image");
         assert_eq!(c.file_name, "IMG_0412.jpg");
         assert_eq!(
             names(&c, &c.lines("")),
@@ -2097,5 +2215,176 @@ mod tests {
         assert!(matches!(load_icon(&d, "vec"), Icon::Svg(_)));
         assert_eq!(load_icon(&d, "bad"), Icon::None, "a broken png is no icon");
         assert_eq!(load_icon(&d, "nope"), Icon::None);
+    }
+
+    #[test]
+    fn exec_unescapes_string_escapes_before_splitting_words() {
+        // Wine writes four backslashes so that, after the desktop file's
+        // string escapes are undone, the argv has single backslashes.
+        let text = concat!(
+            "[Desktop Entry]\nType=Application\nName=Notepad\n",
+            r#"Exec=env WINEPREFIX="/home/sky/.wine" wine C:\\\\windows\\\\command\\\\start.exe /Unix "/home/sky/.wine/dosdevices/c:/Program Files/App/app.exe" %f"#,
+            "\n",
+        );
+        let e = parse_desktop(
+            text,
+            "notepad.desktop",
+            Path::new("/x/notepad.desktop"),
+            &[],
+        )
+        .unwrap();
+        let argv = strs(exec_argv(&e.app, &files(&["/tmp/note.docx"]), None).unwrap());
+        assert_eq!(
+            argv,
+            [
+                "env",
+                "WINEPREFIX=/home/sky/.wine",
+                "wine",
+                r"C:\windows\command\start.exe",
+                "/Unix",
+                "/home/sky/.wine/dosdevices/c:/Program Files/App/app.exe",
+                "/tmp/note.docx",
+            ]
+        );
+        let e = parse_desktop(
+            "[Desktop Entry]\nType=Application\nName=T\nExec=tool path\\\\with\\\\slashes %f\n",
+            "t.desktop",
+            Path::new("/x/t.desktop"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            strs(exec_argv(&e.app, &files(&["/a"]), None).unwrap())[1],
+            r"path\with\slashes"
+        );
+    }
+
+    fn bin(t: &Tmp, name: &str) -> PathBuf {
+        let p = t.write(&format!("bin/{name}"), "#!/bin/sh\n");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[test]
+    fn find_terminal_prefers_terminal_then_xdg_terminal_exec() {
+        let t = Tmp::new("term");
+        bin(&t, "kitty");
+        bin(&t, "xdg-terminal-exec");
+        let path = t.0.join("bin");
+        let get = |term: Option<&str>, path: &Path| {
+            let path = path.as_os_str().to_os_string();
+            let term = term.map(OsString::from);
+            move |k: &str| match k {
+                "TERMINAL" => term.clone(),
+                "PATH" => Some(path.clone()),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            find_terminal(get(Some("kitty"), &path)),
+            Some("kitty".into()),
+            "$TERMINAL wins when it is installed"
+        );
+        assert_eq!(
+            find_terminal(get(None, &path)),
+            Some("xdg-terminal-exec".into()),
+            "else xdg-terminal-exec"
+        );
+        assert_eq!(
+            find_terminal(get(Some("missing-term"), &path)),
+            Some("xdg-terminal-exec".into()),
+            "a missing $TERMINAL falls through"
+        );
+        assert!(find_terminal(get(None, &t.0.join("empty"))).is_none());
+        let kitty = path.join("kitty");
+        let abs = kitty.as_os_str().to_os_string();
+        let get_abs = |k: &str| match k {
+            "TERMINAL" => Some(abs.clone()),
+            "PATH" => None,
+            _ => None,
+        };
+        assert_eq!(find_terminal(get_abs), Some(abs));
+        assert_eq!(
+            terminal_argv(OsStr::new("kitty"), &["vim".into(), "a".into()]),
+            ["kitty", "-e", "vim", "a"]
+        );
+        assert_eq!(
+            terminal_argv(OsStr::new("xdg-terminal-exec"), &["vim".into()]),
+            ["xdg-terminal-exec", "vim"]
+        );
+    }
+
+    #[test]
+    fn a_terminal_app_is_listed_but_disabled_without_a_terminal() {
+        let t = Tmp::new("term-app");
+        let mut dirs = chooser_tree(&t);
+        t.write(
+            "sys/share/applications/vim.desktop",
+            &desktop("Vim", "Terminal=true\nMimeType=text/plain;\n"),
+        );
+        let txt = t.write("notes.txt", "hi");
+        let none = Chooser::build(&dirs, &txt);
+        let at = none
+            .choices
+            .iter()
+            .position(|c| c.app.name == "Vim")
+            .expect("terminal apps stay in the list");
+        assert_eq!(none.choices[at].off.as_deref(), Some(NO_TERMINAL));
+        assert!(none.argv(at).is_err());
+        dirs.terminal = Some("xdg-terminal-exec".into());
+        let ok = Chooser::build(&dirs, &txt);
+        let at = ok.choices.iter().position(|c| c.app.name == "Vim").unwrap();
+        assert!(ok.choices[at].off.is_none());
+        assert_eq!(
+            strs(ok.argv(at).unwrap())[..2],
+            ["xdg-terminal-exec", "vim"]
+        );
+    }
+
+    #[test]
+    fn a_saved_default_for_a_terminal_app_errors_without_a_terminal() {
+        let t = Tmp::new("term-default");
+        let mut dirs = chooser_tree(&t);
+        t.write(
+            "sys/share/applications/vim.desktop",
+            &desktop("Vim", "Terminal=true\nMimeType=text/plain;\n"),
+        );
+        let txt = t.write("notes.txt", "hi");
+        save_default(&dirs, "text/plain", "vim.desktop").unwrap();
+        let err = preferred_argv(&dirs, &txt).unwrap_err();
+        assert_eq!(err, ("Vim".into(), NO_TERMINAL.into()));
+        assert!(
+            saved_default_argv(&dirs, &txt).is_none(),
+            "the cheap path doesn't launch it"
+        );
+        dirs.terminal = Some("kitty".into());
+        let argv = strs(preferred_argv(&dirs, &txt).unwrap().unwrap());
+        assert_eq!(argv[..3], ["kitty", "-e", "vim"]);
+    }
+
+    #[test]
+    fn preferred_argv_uses_robin_then_the_system_default() {
+        let t = Tmp::new("preferred");
+        let dirs = chooser_tree(&t);
+        let photo = t.write("pics/a.jpg", "x");
+        assert!(
+            preferred_argv(&dirs, &photo).unwrap().is_none(),
+            "nothing at all: xdg-open"
+        );
+        t.write(
+            "home/config/mimeapps.list",
+            "[Default Applications]\nimage/jpeg=viewer.desktop;\n",
+        );
+        assert_eq!(
+            strs(preferred_argv(&dirs, &photo).unwrap().unwrap())[0],
+            "image",
+            "the system default, not xdg-open"
+        );
+        save_default(&dirs, "image/jpeg", "gimp.desktop").unwrap();
+        assert_eq!(
+            strs(preferred_argv(&dirs, &photo).unwrap().unwrap())[0],
+            "gimp",
+            "Robin's default wins"
+        );
     }
 }
