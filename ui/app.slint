@@ -113,6 +113,13 @@ export struct ViewTile {
 export struct Fact {
     key: string,
     value: string,
+    // A muted suffix on the same row, e.g. "Counting…".
+    suffix: string,
+    // The value (and empty-key note) is drawn in `muted`.
+    // Named `dim` so it isn't confused with the window's `muted` color.
+    dim: bool,
+    // Hover text; used for the unreadable-folders row.
+    tip: string,
 }
 
 // A sticky toast parked under the one showing now (DESIGN §4).
@@ -1535,6 +1542,10 @@ export component AppWindow inherits Window {
     in property <string> props-title;
     in property <string> props-glyph;
     in property <[Fact]> props-facts;
+    // Which fact row's tooltip is showing; -1 is none.
+    in-out property <int> props-tip-line: -1;
+    // The unreadable-folders row, so its tooltip can follow keyboard focus.
+    in property <int> props-focus-tip: -1;
     // How tall the list and grid show, for keeping an item in view.
     out property <length> list-view-h;
     out property <length> grid-view-h;
@@ -3198,7 +3209,8 @@ export component AppWindow inherits Window {
     if !harness && overlay == "properties": Rectangle {
         background: #000000.with-alpha(0.6);
         TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down { root.pointer-used(); } } }
-        Rectangle {
+        property <int> tip-line: root.props-tip-line >= 0 ? root.props-tip-line : (root.dialog-focus == 1 ? root.props-focus-tip : -1);
+        props-card := Rectangle {
             width: min(440px, parent.width - 32px);
             height: min(20px + 22px + 12px + props-facts.length * 22px + 16px + 32px + 20px, parent.height - 32px);
             x: (parent.width - self.width) / 2;
@@ -3224,10 +3236,40 @@ export component AppWindow inherits Window {
                     props-list := VerticalLayout {
                         width: parent.width;
                         spacing: 0px;
-                        for fact in props-facts: Rectangle {
+                        for fact[i] in props-facts: Rectangle {
                             height: 22px;
+                            border-radius: 4px;
+                            border-width: root.dialog-focus == 1 && fact.tip != "" ? 2px : 0px;
+                            border-color: accent;
+                            property <length> suffix-w: fact.suffix == "" ? 0px : fact-suffix.preferred-width + 8px;
                             Text { text: fact.key; x: 0px; width: 96px; height: parent.height; font-size: 12px; color: muted; vertical-alignment: center; }
-                            Text { text: fact.value; x: 104px; width: parent.width - 104px; height: parent.height; font-size: 12px; color: text; vertical-alignment: center; overflow: elide; }
+                            fact-value := Text {
+                                text: fact.value;
+                                x: 104px;
+                                width: parent.width - 104px - suffix-w;
+                                height: parent.height;
+                                font-size: 12px;
+                                color: fact.dim ? root.muted : root.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            fact-suffix := Text {
+                                text: fact.suffix;
+                                x: fact-value.x + fact-value.preferred-width + 8px;
+                                height: parent.height;
+                                font-size: 12px;
+                                color: muted;
+                                vertical-alignment: center;
+                                visible: fact.suffix != "";
+                            }
+                            if fact.tip != "": TouchArea {
+                                width: parent.width;
+                                height: parent.height;
+                                changed has-hover => {
+                                    if self.has-hover { root.props-tip-line = i; }
+                                    if !self.has-hover && root.props-tip-line == i { root.props-tip-line = -1; }
+                                }
+                            }
                         }
                     }
                 }
@@ -3245,6 +3287,22 @@ export component AppWindow inherits Window {
                         TouchArea { clicked => { root.dialog-button(0); } }
                     }
                 }
+            }
+        }
+        // Outside the clipped card, so a long path list is not cut off.
+        if tip-line >= 0 && tip-line < props-facts.length && props-facts[tip-line].tip != "": Rectangle {
+            property <string> tip: props-facts[tip-line].tip;
+            width: min(props-tip-text.preferred-width + 16px, 360px);
+            height: props-tip-text.preferred-height + 10px;
+            x: min(props-card.x + props-card.width - 20px, parent.width - 8px - self.width);
+            y: min(props-card.y + 20px + 22px + 12px + tip-line * 22px + 22px, parent.height - 8px - self.height);
+            border-radius: 4px;
+            background: bg;
+            border-width: 1px;
+            border-color: hairline;
+            props-tip-text := Text {
+                x: 8px; y: 5px; width: parent.width - 16px;
+                text: tip; font-size: 11px; color: text; wrap: word-wrap;
             }
         }
     }

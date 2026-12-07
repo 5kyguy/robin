@@ -60,7 +60,64 @@ pub enum Dialog {
 pub struct Props {
     pub title: String,
     pub glyph: String,
-    pub facts: Vec<(String, String)>,
+    pub facts: Vec<PropFact>,
+}
+
+/// One Properties row. `suffix` is muted text after the value
+/// ("Counting…"); `muted` paints the value itself muted; `tip` is a
+/// hover tooltip.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct PropFact {
+    pub key: String,
+    pub value: String,
+    pub suffix: String,
+    pub muted: bool,
+    pub tip: String,
+}
+
+impl PropFact {
+    pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            value: value.into(),
+            ..Self::default()
+        }
+    }
+
+    fn with_suffix(mut self, suffix: impl Into<String>) -> Self {
+        self.suffix = suffix.into();
+        self
+    }
+
+    fn muted_note(value: impl Into<String>, tip: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            muted: true,
+            tip: tip.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A Fact row for the viewer and Properties (DESIGN §4 and §5).
+pub fn fact_row(key: &str, value: &str) -> crate::Fact {
+    crate::Fact {
+        key: key.into(),
+        value: value.into(),
+        suffix: slint::SharedString::new(),
+        dim: false,
+        tip: slint::SharedString::new(),
+    }
+}
+
+fn prop_to_fact(f: &PropFact) -> crate::Fact {
+    crate::Fact {
+        key: f.key.as_str().into(),
+        value: f.value.as_str().into(),
+        suffix: f.suffix.as_str().into(),
+        dim: f.muted,
+        tip: f.tip.as_str().into(),
+    }
 }
 
 /// One name clash the job thread is waiting on.
@@ -98,8 +155,14 @@ impl Dialog {
             }
             Dialog::Refused {
                 can_copy: false, ..
+            } => vec![0],
+            Dialog::Properties(p) => {
+                if p.facts.iter().any(|f| !f.tip.is_empty()) {
+                    vec![1, 0]
+                } else {
+                    vec![0]
+                }
             }
-            | Dialog::Properties(_) => vec![0],
             _ => vec![0, 1],
         }
     }
@@ -111,6 +174,12 @@ impl Dialog {
             (self, at),
             (Dialog::Trash(_), 2) | (Dialog::Conflict { .. }, 4)
         )
+    }
+
+    /// The unreadable-folders row: Tab can land here so its tooltip opens,
+    /// but it isn't a button.
+    fn is_tip_row(&self, at: i32) -> bool {
+        matches!((self, at), (Dialog::Properties(_), 1))
     }
 
     /// The button Enter presses when the dialog opens. Delete starts on
@@ -432,6 +501,17 @@ pub struct Controller {
     pub rename: Option<RenameEdit>,
     /// An item to scroll into view on the next redraw (a renamed one).
     pub reveal: RefCell<Option<OsString>>,
+    /// The folder-size walk started by Properties, if any.
+    folder_size: Option<FolderSizeState>,
+}
+
+/// A Properties folder-size walk: the cancel flag closing the dialog
+/// trips, and the latest totals for the Size row.
+struct FolderSizeState {
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    gen: u64,
+    progress: crate::foldersize::Progress,
+    roots: Vec<crate::foldersize::Root>,
 }
 
 /// The open folder's drive, gone from under it (DESIGN §3).
@@ -1062,6 +1142,7 @@ impl Controller {
             pane: std::cell::Cell::new(Pane::default()),
             rename: None,
             reveal: RefCell::new(None),
+            folder_size: None,
         }
     }
 
@@ -1516,6 +1597,9 @@ impl Controller {
     }
 
     pub fn open_dialog(&mut self, dialog: Dialog) {
+        if !matches!(dialog, Dialog::Properties(_)) {
+            self.cancel_folder_size();
+        }
         self.focus = dialog.default_focus();
         // On by default once the confirm has been answered before.
         self.dont_ask = self.trash_asked;
@@ -1984,11 +2068,14 @@ impl Controller {
             keys::TAB | keys::BACKTAB | keys::LEFT => step(self, false),
             keys::RETURN => {
                 let at = match &self.dialog {
-                    Some(d) if d.is_checkbox(self.focus) => d.default_focus(),
+                    Some(d) if d.is_checkbox(self.focus) || d.is_tip_row(self.focus) => {
+                        d.default_focus()
+                    }
                     _ => self.focus,
                 };
                 self.button(at)
             }
+            " " if matches!(&self.dialog, Some(d) if d.is_tip_row(self.focus)) => Action::Redraw,
             " " => self.button(self.focus),
             keys::ESCAPE => self.button(0),
             _ if matches!(self.dialog, Some(Dialog::Conflict { .. })) => {
@@ -2002,6 +2089,12 @@ impl Controller {
             }
             _ => Action::None,
         }
+    }
+
+    /// Close the open dialog and stop a Properties folder-size walk.
+    fn close_dialog(&mut self) {
+        self.cancel_folder_size();
+        self.dialog = None;
     }
 
     /// The pointer was used: dialogs draw no focus ring until a key
@@ -2032,11 +2125,11 @@ impl Controller {
                 }
                 _ => return Action::None,
             };
-            self.dialog = None;
+            self.close_dialog();
             return Action::Answer(action.map(|action| ConflictChoice { action, apply_all }));
         }
         if index == 0 {
-            self.dialog = None;
+            self.close_dialog();
             return Action::Redraw;
         }
         if index == 2 && matches!(dialog, Dialog::Trash(_)) {
@@ -2047,7 +2140,7 @@ impl Controller {
         if !self.armed {
             return Action::None;
         }
-        self.dialog = None;
+        self.close_dialog();
         match dialog {
             Dialog::Trash(names) => {
                 self.trash_asked = true;
@@ -2669,7 +2762,10 @@ impl Controller {
             FileAct::CopyPath => {
                 Action::CopyPaths(self.names().iter().map(|n| self.dir.join(n)).collect())
             }
-            FileAct::Properties => Action::Open(Dialog::Properties(self.properties())),
+            FileAct::Properties => {
+                self.begin_folder_size();
+                Action::Open(Dialog::Properties(self.properties()))
+            }
         }
     }
 
@@ -2902,7 +2998,7 @@ impl Controller {
         };
         let entries: Vec<&crate::model::Entry> =
             names.iter().filter_map(|n| self.entry(n)).collect();
-        let location = ("Location".to_string(), tilde(&self.dir, home));
+        let location = PropFact::new("Location", tilde(&self.dir, home));
         if let [e] = entries.as_slice() {
             let ext = e.extension();
             let kind = if e.is_symlink {
@@ -2912,32 +3008,21 @@ impl Controller {
             } else {
                 kind_name(&ext)
             };
-            let size = if e.is_dir {
-                match self.counts.get(&e.name) {
-                    Some(n) => format!("{} item{}", group(*n), if *n == 1 { "" } else { "s" }),
-                    None => "—".into(),
-                }
-            } else {
-                format!("{} ({} bytes)", human(e.len), group(e.len as usize))
-            };
+            let mut facts = vec![PropFact::new("Kind", kind)];
+            self.push_size_facts(&mut facts, entries.as_slice());
+            facts.extend([
+                location,
+                PropFact::new("Modified", crate::model::format_date(secs(e.mtime), offset)),
+                PropFact::new("Permissions", mode_text(e.mode)),
+            ]);
             return Props {
                 title: e.name.to_string_lossy().into_owned(),
                 glyph: file_icon(e.is_dir, &ext).0.into(),
-                facts: vec![
-                    ("Kind".into(), kind),
-                    ("Size".into(), size),
-                    location,
-                    (
-                        "Modified".into(),
-                        crate::model::format_date(secs(e.mtime), offset),
-                    ),
-                    ("Permissions".into(), mode_text(e.mode)),
-                ],
+                facts,
             };
         }
-        let folders = entries.iter().filter(|e| e.is_dir).count();
+        let folders = entries.iter().filter(|e| e.is_dir && !e.is_symlink).count();
         let files = entries.len() - folders;
-        let bytes: u64 = entries.iter().filter(|e| !e.is_dir).map(|e| e.len).sum();
         let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
         let kind = match (files, folders) {
             (_, 0) => plural(files, "file"),
@@ -2947,33 +3032,135 @@ impl Controller {
         let newest = entries.iter().map(|e| secs(e.mtime)).max().unwrap_or(0);
         let modes: std::collections::BTreeSet<String> =
             entries.iter().map(|e| mode_text(e.mode)).collect();
+        let mut facts = vec![PropFact::new("Kind", kind)];
+        self.push_size_facts(&mut facts, entries.as_slice());
+        facts.extend([
+            location,
+            PropFact::new(
+                "Modified",
+                format!("newest {}", crate::model::format_date(newest, offset)),
+            ),
+            PropFact::new(
+                "Permissions",
+                if modes.len() == 1 {
+                    modes.into_iter().next().unwrap_or_default()
+                } else {
+                    "Mixed".into()
+                },
+            ),
+        ]);
         Props {
             title: ops::count(entries.len()),
-            glyph: "󰈔".into(),
-            facts: vec![
-                ("Kind".into(), kind),
-                (
-                    "Size".into(),
-                    if folders > 0 {
-                        format!("{} in files; folders not counted", human(bytes))
-                    } else {
-                        human(bytes)
-                    },
-                ),
-                location,
-                (
-                    "Modified".into(),
-                    format!("newest {}", crate::model::format_date(newest, offset)),
-                ),
-                (
-                    "Permissions".into(),
-                    if modes.len() == 1 {
-                        modes.into_iter().next().unwrap_or_default()
-                    } else {
-                        "Mixed".into()
-                    },
-                ),
-            ],
+            glyph: if folders == entries.len() {
+                "󰉋".into()
+            } else {
+                "󰈔".into()
+            },
+            facts,
+        }
+    }
+
+    /// True when the selection includes a real folder that needs a walk.
+    fn needs_folder_size(entries: &[&crate::model::Entry]) -> bool {
+        entries.iter().any(|e| e.is_dir && !e.is_symlink)
+    }
+
+    fn size_roots(&self, entries: &[&crate::model::Entry]) -> Vec<crate::foldersize::Root> {
+        entries
+            .iter()
+            .map(|e| {
+                let path = self.dir.join(&e.name);
+                if e.is_dir && !e.is_symlink {
+                    crate::foldersize::Root::Dir(path)
+                } else {
+                    crate::foldersize::Root::File(path)
+                }
+            })
+            .collect()
+    }
+
+    /// Start a folder-size walk for the current selection, or clear one
+    /// when there is no folder to count. Nothing is cached: each open
+    /// starts again.
+    pub fn begin_folder_size(&mut self) {
+        let (needs, roots) = {
+            let entries: Vec<&crate::model::Entry> =
+                self.names().iter().filter_map(|n| self.entry(n)).collect();
+            (Self::needs_folder_size(&entries), self.size_roots(&entries))
+        };
+        if !needs {
+            self.cancel_folder_size();
+            return;
+        }
+        let gen = self
+            .folder_size
+            .as_ref()
+            .map(|s| s.gen)
+            .unwrap_or(0)
+            .wrapping_add(1);
+        self.cancel_folder_size();
+        self.folder_size = Some(FolderSizeState {
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            gen,
+            progress: crate::foldersize::Progress::counting(),
+            roots,
+        });
+    }
+
+    /// Run the current walk on this thread, for tests and a last-ditch
+    /// check of the finished Size and Contents rows.
+    #[cfg(test)]
+    pub fn run_folder_size_now(&mut self) {
+        let Some(s) = &self.folder_size else {
+            return;
+        };
+        let (gen, cancel, roots) = (s.gen, s.cancel.clone(), s.roots.clone());
+        let progress = crate::foldersize::count(&roots, &cancel, |_| {});
+        let _ = self.apply_folder_size(gen, progress);
+    }
+
+    fn cancel_folder_size(&mut self) {
+        if let Some(s) = &self.folder_size {
+            s.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.folder_size = None;
+    }
+
+    /// Apply a progress update from the worker. False when the dialog
+    /// has closed or a newer walk has started.
+    fn apply_folder_size(&mut self, gen: u64, progress: crate::foldersize::Progress) -> bool {
+        let Some(s) = self.folder_size.as_mut() else {
+            return false;
+        };
+        if s.gen != gen || !matches!(self.dialog, Some(Dialog::Properties(_))) {
+            return false;
+        }
+        s.progress = progress;
+        let props = self.properties();
+        self.dialog = Some(Dialog::Properties(props));
+        true
+    }
+
+    fn push_size_facts(&self, facts: &mut Vec<PropFact>, entries: &[&crate::model::Entry]) {
+        if !Self::needs_folder_size(entries) {
+            let bytes: u64 = entries.iter().map(|e| e.len).sum();
+            let value = crate::foldersize::size_with_bytes(bytes);
+            facts.push(PropFact::new("Size", value));
+            return;
+        }
+        let progress = self
+            .folder_size
+            .as_ref()
+            .map(|s| s.progress.clone())
+            .unwrap_or_else(crate::foldersize::Progress::counting);
+        let (value, suffix) = progress.size_line();
+        facts.push(PropFact::new("Size", value).with_suffix(suffix));
+        if progress.done {
+            facts.push(PropFact::new("Contents", progress.contents_line()));
+            if let Some((value, tip)) = progress.unread_line(|p| tilde(p, self.env.home.as_deref()))
+            {
+                facts.push(PropFact::muted_note(value, tip));
+            }
         }
     }
 }
@@ -3075,18 +3262,7 @@ fn secs(t: std::time::SystemTime) -> i64 {
 }
 
 fn human(n: u64) -> String {
-    let units = ["B", "KB", "MB", "GB", "TB"];
-    let mut v = n as f64;
-    let mut u = 0;
-    while v >= 1000.0 && u < units.len() - 1 {
-        v /= 1000.0;
-        u += 1;
-    }
-    if u == 0 {
-        format!("{n} B")
-    } else {
-        format!("{v:.1} {}", units[u])
-    }
+    crate::foldersize::human_size(n)
 }
 
 /// The names line under a confirm title: up to five, then "and N more".
@@ -3288,6 +3464,14 @@ thread_local! {
     static LAUNCHED: RefCell<Vec<Vec<OsString>>> = const { RefCell::new(Vec::new()) };
     static PENDING_STATS: RefCell<VecDeque<(u64, crate::stats::StatsJob)>> = const { RefCell::new(VecDeque::new()) };
     static PENDING_SIDE: RefCell<VecDeque<(u64, crate::sidebar::SideJob)>> = const { RefCell::new(VecDeque::new()) };
+    /// When set, a Properties count is applied as still running, so a
+    /// render can show the "Counting…" row.
+    static FOLDER_SIZE_HOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Keep the next Properties folder-size walk in its counting state.
+pub fn hold_folder_size(hold: bool) {
+    FOLDER_SIZE_HOLD.with(|c| c.set(hold));
 }
 
 /// `build` for the render harness: the same window and callbacks, with
@@ -6493,6 +6677,53 @@ fn land_counts(
     ui.set_grid_scroll(grid_y);
 }
 
+/// Walk selected folders off the UI thread (or immediately when
+/// scripted). Closing Properties trips the cancel flag.
+fn start_folder_size(ui: &AppWindow, st: &Shared) {
+    let Some((gen, cancel, roots)) = st
+        .borrow()
+        .ctl
+        .folder_size
+        .as_ref()
+        .map(|s| (s.gen, s.cancel.clone(), s.roots.clone()))
+    else {
+        return;
+    };
+    let hold = FOLDER_SIZE_HOLD.with(|c| c.get());
+    if SCRIPTED.with(|s| s.get()) {
+        let mut progress = crate::foldersize::count(&roots, &cancel, |_| {});
+        if hold && progress.done {
+            progress.done = false;
+        }
+        land_folder_size(ui, st, gen, progress);
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut last = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_millis(250))
+            .unwrap_or_else(std::time::Instant::now);
+        let progress = crate::foldersize::count(&roots, &cancel, |p| {
+            if last.elapsed() < std::time::Duration::from_millis(250) {
+                return;
+            }
+            last = std::time::Instant::now();
+            let progress = p.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                with_state(|ui, st| land_folder_size(&ui, st, gen, progress));
+            });
+        });
+        let _ = slint::invoke_from_event_loop(move || {
+            with_state(|ui, st| land_folder_size(&ui, st, gen, progress));
+        });
+    });
+}
+
+fn land_folder_size(ui: &AppWindow, st: &Shared, gen: u64, progress: crate::foldersize::Progress) {
+    if st.borrow_mut().ctl.apply_folder_size(gen, progress) {
+        redraw(ui, &st.borrow());
+    }
+}
+
 /// Show a finished read: a navigation or fallback starts at the top, a
 /// reread keeps the scroll offset; errors keep the folder and toast.
 fn landed(ui: &AppWindow, st: &Shared, read: ReadResult) {
@@ -7553,10 +7784,7 @@ fn sync_viewer_tail(ui: &AppWindow, s: &State, name: &str, dims: Option<(u32, u3
     });
     let facts: Vec<crate::Fact> = file_facts(name, entry.map_or(0, |e| e.len), dims, modified)
         .into_iter()
-        .map(|(key, value)| crate::Fact {
-            key: key.into(),
-            value: value.into(),
-        })
+        .map(|(key, value)| fact_row(&key, &value))
         .collect();
     ui.set_view_facts(Rc::new(VecModel::from(facts)).into());
     ui.set_view_dir(tilde(ctl.crumb_dir(), ctl.env.home.as_deref()).into());
@@ -7569,12 +7797,7 @@ fn sync_viewer_tail(ui: &AppWindow, s: &State, name: &str, dims: Option<(u32, u3
         .map(|(_, photo)| photo);
     let to_facts = |rows: &[(String, String)]| -> ModelRc<crate::Fact> {
         Rc::new(VecModel::from(
-            rows.iter()
-                .map(|(k, v)| crate::Fact {
-                    key: k.into(),
-                    value: v.into(),
-                })
-                .collect::<Vec<_>>(),
+            rows.iter().map(|(k, v)| fact_row(k, v)).collect::<Vec<_>>(),
         ))
         .into()
     };
@@ -8386,15 +8609,15 @@ fn redraw(ui: &AppWindow, s: &State) {
                 Dialog::Properties(p) => {
                     ui.set_props_title(p.title.as_str().into());
                     ui.set_props_glyph(p.glyph.as_str().into());
-                    let facts: Vec<crate::Fact> = p
-                        .facts
-                        .iter()
-                        .map(|(k, v)| crate::Fact {
-                            key: k.as_str().into(),
-                            value: v.as_str().into(),
-                        })
-                        .collect();
+                    let facts: Vec<crate::Fact> = p.facts.iter().map(prop_to_fact).collect();
                     ui.set_props_facts(ModelRc::new(Rc::new(VecModel::from(facts))));
+                    ui.set_props_focus_tip(
+                        p.facts
+                            .iter()
+                            .position(|f| !f.tip.is_empty())
+                            .map(|i| i as i32)
+                            .unwrap_or(-1),
+                    );
                 }
             }
         }
@@ -8721,6 +8944,7 @@ fn apply(ui: &AppWindow, st: &Shared, action: Action) {
             );
             st.borrow_mut().ctl.open_dialog(d);
             redraw(ui, &st.borrow());
+            start_folder_size(ui, st);
             if delete {
                 let w = ui.as_weak();
                 let st2 = st.clone();
@@ -8804,7 +9028,7 @@ fn apply(ui: &AppWindow, st: &Shared, action: Action) {
             let pending = {
                 let mut s = st.borrow_mut();
                 if matches!(s.ctl.dialog, Some(Dialog::Conflict { .. })) {
-                    s.ctl.dialog = None;
+                    s.ctl.close_dialog();
                 }
                 s.reply.take()
             };
@@ -13215,22 +13439,116 @@ mod tests {
         select(&mut c, "a.jpg");
         let p = c.properties();
         assert_eq!(p.title, "a.jpg");
-        let keys: Vec<_> = p.facts.iter().map(|f| f.0.as_str()).collect();
+        let keys: Vec<_> = p.facts.iter().map(|f| f.key.as_str()).collect();
         assert_eq!(
             keys,
             ["Kind", "Size", "Location", "Modified", "Permissions"]
         );
-        assert_eq!(p.facts[0].1, "JPEG image");
-        assert_eq!(p.facts[1].1, "1 B (1 bytes)");
-        assert_eq!(p.facts[2].1, "~/Pictures");
-        assert!(p.facts[4].1.starts_with("-rw"));
+        assert_eq!(p.facts[0].value, "JPEG image");
+        assert_eq!(p.facts[1].value, "1 B");
+        assert_eq!(p.facts[2].value, "~/Pictures");
+        assert!(p.facts[4].value.starts_with("-rw"));
+        assert_eq!(
+            Dialog::Properties(p.clone()).tab_order(),
+            vec![0],
+            "a file with no tip row only has Close"
+        );
         c.listing.toggle("raw-exports".into());
+        c.begin_folder_size();
+        c.open_dialog(Dialog::Properties(c.properties()));
         let p = c.properties();
         assert_eq!(p.title, "2 items");
-        assert_eq!(p.facts[0].1, "1 file, 1 folder");
-        assert_eq!(p.facts[1].1, "1 B in files; folders not counted");
-        assert_eq!(p.facts[4].1, "Mixed");
+        assert_eq!(p.facts[0].value, "1 file, 1 folder");
+        assert_eq!(p.facts[1].value, "0 B · 0 items");
+        assert_eq!(p.facts[1].suffix, "Counting…");
+        assert!(
+            p.facts.iter().all(|f| f.key != "Contents"),
+            "Contents waits until the walk finishes"
+        );
+        c.run_folder_size_now();
+        let p = c.properties();
+        assert_eq!(p.facts[1].value, "1 B");
+        assert_eq!(p.facts[1].suffix, "");
+        assert_eq!(p.facts[2].key, "Contents");
+        assert_eq!(p.facts[2].value, "1 file");
+        assert_eq!(p.glyph, "󰈔");
+        assert!(
+            p.facts
+                .iter()
+                .all(|f| !f.value.contains("folders not counted")),
+            "{}",
+            p.facts[1].value
+        );
+        assert_eq!(p.facts[5].value, "Mixed");
+        let flag = c.folder_size.as_ref().unwrap().cancel.clone();
+        assert!(matches!(c.button(0), Action::Redraw));
+        assert!(flag.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(c.folder_size.is_none());
+        assert!(c.dialog.is_none());
         let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn properties_uses_the_folder_glyph_when_every_item_is_a_folder() {
+        let mut c = setup("props-glyph");
+        fs::create_dir(c.dir.join("also")).unwrap();
+        c.reload().unwrap();
+        select(&mut c, "raw-exports");
+        c.listing.toggle("also".into());
+        let p = c.properties();
+        assert_eq!(p.title, "2 items");
+        assert_eq!(p.glyph, "󰉋");
+        select(&mut c, "a.jpg");
+        c.listing.toggle("raw-exports".into());
+        let p = c.properties();
+        assert_eq!(p.glyph, "󰈔", "mixed selections keep the file glyph");
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn a_properties_unread_tip_opens_when_the_row_has_keyboard_focus() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut c = setup("props-tip-focus");
+        let secret = c.dir.join("raw-exports").join("secret");
+        fs::create_dir(&secret).unwrap();
+        let mut perm = fs::metadata(&secret).unwrap().permissions();
+        perm.set_mode(0o000);
+        fs::set_permissions(&secret, perm.clone()).unwrap();
+        select(&mut c, "raw-exports");
+        c.begin_folder_size();
+        c.open_dialog(Dialog::Properties(c.properties()));
+        c.run_folder_size_now();
+        let order = c
+            .dialog
+            .as_ref()
+            .expect("properties stays open")
+            .tab_order();
+        assert_eq!(order, vec![1, 0], "the tip row comes before Close");
+        assert!(
+            matches!(&c.dialog, Some(Dialog::Properties(p)) if p.facts.iter().any(|f| !f.tip.is_empty())),
+            "the walk should have left an unreadable row"
+        );
+        assert_eq!(c.focus, 0);
+        c.kbd = false;
+        assert_eq!(c.key_mods(keys::TAB, false, false, false), Action::Redraw);
+        assert!(c.kbd, "Tab is keyboard use, so the ring can show");
+        assert_eq!(c.focus, 1);
+        assert_eq!(c.key_mods(" ", false, false, false), Action::Redraw);
+        assert!(
+            matches!(c.dialog, Some(Dialog::Properties(_))),
+            "Space on the tip row must not close Properties"
+        );
+        assert_eq!(c.focus, 1);
+        assert_eq!(
+            c.key_mods(keys::RETURN, false, false, false),
+            Action::Redraw
+        );
+        assert!(c.dialog.is_none(), "Enter still presses Close");
+        perm.set_mode(0o755);
+        let _ = fs::set_permissions(&secret, perm);
+        if let Some(home) = c.env.home {
+            let _ = fs::remove_dir_all(home);
+        }
     }
 
     #[test]

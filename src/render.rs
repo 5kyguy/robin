@@ -118,6 +118,10 @@ pub fn scripted(view: &str) -> bool {
             | "rename-done"
             | "properties"
             | "properties-multi"
+            | "props-folder-counting"
+            | "props-folder-done"
+            | "props-folder-partial"
+            | "props-multi-folders"
             | "copy-path"
             | "copy-path-xclip"
             | "copy-path-no-tool"
@@ -1507,9 +1511,10 @@ fn paint_in(
         v if v.starts_with("context-menu")
             || v.starts_with("rename-")
             || v.starts_with("properties")
+            || v.starts_with("props-")
             || v.starts_with("copy-path") =>
         {
-            file_scene(&ui, v, size)?
+            file_scene(&ui, v, size, home)?
         }
         v if v.starts_with("merge-") || v == "dialog-tab-conflict" => {
             merge_scene(&ui, v, root, home)?
@@ -2247,7 +2252,7 @@ fn menu_keys_scene(ui: &AppWindow, view: &str, size: (u32, u32)) -> Result<()> {
 }
 
 /// The file menu, inline rename and Properties in Pictures.
-fn file_scene(ui: &AppWindow, view: &str, size: (u32, u32)) -> Result<()> {
+fn file_scene(ui: &AppWindow, view: &str, size: (u32, u32), home: &Path) -> Result<()> {
     let check = |what: &str, got: String, want: &str| {
         if got == want {
             Ok(())
@@ -2385,8 +2390,74 @@ fn file_scene(ui: &AppWindow, view: &str, size: (u32, u32)) -> Result<()> {
             ui.invoke_file_menu_pick(menu_line(ui, "Properties")?);
             check("overlay", ui.get_overlay().to_string(), "properties")?;
         }
+        "props-folder-counting"
+        | "props-folder-done"
+        | "props-folder-partial"
+        | "props-multi-folders" => folder_size_scene(ui, view, home)?,
         _ => {}
     }
+    Ok(())
+}
+
+/// Properties of a folder, or of several folders, including a mid-count
+/// and a partial walk that could not read some folders.
+fn folder_size_scene(ui: &AppWindow, view: &str, home: &Path) -> Result<()> {
+    use slint::Model;
+    let pictures = home.join("Pictures");
+    let trip = pictures.join("tatooine-trip");
+    let locked: Vec<PathBuf> = (1..=3).map(|n| trip.join(format!("private-{n}"))).collect();
+    if view == "props-folder-partial" {
+        use std::os::unix::fs::PermissionsExt;
+        for dir in &locked {
+            std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
+            std::fs::write(dir.join("secret.jpg"), b"secret").map_err(|e| Error::io(dir, e))?;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000))
+                .map_err(|e| Error::io(dir, e))?;
+        }
+    }
+    let restore = || {
+        if view != "props-folder-partial" {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        for dir in &locked {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
+        }
+    };
+    if view == "props-folder-counting" {
+        app::hold_folder_size(true);
+    }
+    let target = if view == "props-multi-folders" {
+        select_row(ui, "raw-exports");
+        let i = row_index(ui, "tatooine-trip")?;
+        ui.invoke_row_pointer(i, 0, 0, false, true, false);
+        ui.invoke_row_pointer(i, 2, 0, false, true, false);
+        i
+    } else {
+        select_row(ui, "tatooine-trip");
+        row_index(ui, "tatooine-trip")?
+    };
+    ui.invoke_row_menu(target, 330.0, 150.0);
+    ui.invoke_file_menu_pick(menu_line(ui, "Properties")?);
+    if view == "props-folder-counting" {
+        app::hold_folder_size(false);
+    }
+    if ui.get_overlay().as_str() != "properties" {
+        restore();
+        return Err(Error::Message(format!(
+            "overlay: {:?}, want \"properties\"",
+            ui.get_overlay()
+        )));
+    }
+    if view == "props-folder-partial" {
+        // Show the tooltip so the frame documents the path list.
+        let facts = ui.get_props_facts();
+        let tip_at = (0..facts.row_count())
+            .find(|&i| facts.row_data(i).is_some_and(|f| f.dim))
+            .map_or(-1, |i| i as i32);
+        ui.set_props_tip_line(tip_at);
+    }
+    restore();
     Ok(())
 }
 

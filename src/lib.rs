@@ -11,6 +11,7 @@ pub mod devices;
 pub mod error;
 pub mod fixture;
 pub mod focus;
+pub mod foldersize;
 pub mod fsops;
 pub mod gvfs;
 pub mod instance;
