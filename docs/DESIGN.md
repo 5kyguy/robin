@@ -265,7 +265,7 @@ All empty and error states are centred in the content area: glyph 64 `muted@60%`
 
 ### New folder and file
 - `Ctrl+Shift+N` inserts a new row at the sort position with the name "New folder" selected inline, the same as rename.
-- `Ctrl+Alt+N` opens a 3-option popover (Empty file, Text `.md`, From template in `~/Templates`), followed by inline naming.
+- `Ctrl+Alt+N` opens a 3-option popover (Empty file, Markdown file, From template in `~/Templates`), followed by inline naming.
 - The new row enters with the slide-in, from a 24px offset over 180ms.
 
 ### Delete
@@ -398,7 +398,7 @@ Pasting or dropping a folder onto a folder of the same name offers to merge it i
     - When the menu closes, by Esc, an activation or a click outside, focus goes back to the row it was opened from (the sidebar row for the DEVICES menu).
     - Frames: menu-keyboard (Rename focused), menu-typeahead ("co" on Copy), menu-submenu-keyboard (Sort by open, Name focused), dialog-tab-unlock (eye ringed), dialog-tab-conflict (checkbox ringed).
     - Every menu draws through one `MenuPanel` component and takes its focus from `MenuNav`; the background menu reuses both and only has to supply its lines and submenus.
-  - **Background menu** (right-click on empty space in the list or grid, or the Menu key / Shift+F10 with nothing selected). It clears the selection, draws through the same `MenuPanel` and focus model, and opens by pointer with nothing focused or by key with the first enabled line focused. Lines: New folder `Ctrl+Shift+N` · New file › (Empty file, Text `.md`, From template ›) · ─ · Paste `Ctrl+V` · Select all `Ctrl+A` · ─ · View › (List, Grid) · Sort by › (Name, Size, Type, Modified · ─ · Ascending, Descending · ─ · Folders first) · Show hidden `Ctrl+H` · ─ · Open terminal here · Copy path · Properties.
+  - **Background menu** (right-click on empty space in the list or grid, or the Menu key / Shift+F10 with nothing selected). It clears the selection, draws through the same `MenuPanel` and focus model, and opens by pointer with nothing focused or by key with the first enabled line focused. Lines: New folder `Ctrl+Shift+N` · New file › (Empty file, Markdown file, From template ›) · ─ · Paste `Ctrl+V` · Select all `Ctrl+A` · ─ · View › (List, Grid) · Sort by › (Name, Size, Type, Modified · ─ · Ascending, Descending · ─ · Folders first) · Show hidden `Ctrl+H` · ─ · Open terminal here · Copy path · Properties.
     - The current choice in View, Sort by, Show hidden and Folders first carries a `󰄬` in the glyph slot. "From template" lists the plain files in `~/Templates` (a third level) and is greyed with "No templates in ~/Templates" when there are none.
     - Greyed lines keep their place at 0.42 with a tooltip reason: "SANDISK is read-only" (the folder's own wording) for New folder, New file and Paste; "Nothing to paste: cut or copy something first" for Paste; "Can't add items to the Trash" for New and Paste in the Trash; "Not available in the Trash" for Open terminal here and Copy path; "No terminal found" for Open terminal here outside the Trash.
     - Paste pastes into the open folder. New file creates `New file`, `New file.md` or the template's own name, with ` 2`, ` 3`… added before the extension when the name is taken, and selects it (a template is copied, never linked). Open terminal here starts `$TERMINAL`, else `xdg-terminal-exec`, in the open folder, using the lookup shared with Open with. Copy path copies the open folder's absolute path. Properties is the folder's Properties dialog with the folder-size count.
