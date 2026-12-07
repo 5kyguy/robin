@@ -810,15 +810,16 @@ component InfoBody inherits VerticalLayout {
     for f in camera: MetaRow { key: f.key; value: f.value; ink: ink; muted-ink: muted-ink; key-w: 80px; }
     if has-location: Rectangle { height: 12px; }
     if has-location: InfoHeading { text: "LOCATION"; color: muted-ink; }
-    if has-location && !location-shown: Rectangle {
+    if has-location: Rectangle {
         height: 20px;
-        Text { text: "This photo has a location"; x: 0px; width: parent.width - 24px; height: parent.height; font-size: 12px; color: ink; overflow: elide; vertical-alignment: center; }
+        Text { text: "This photo has a location"; x: 0px; width: parent.width - 20px; height: parent.height; font-size: 12px; color: ink; overflow: elide; vertical-alignment: center; }
         Text {
-            // Nerd Font glyphs draw about twice their advance: start it
-            // 22px in so the whole eye sits inside the panel's padding.
-            text: "󰈈";
-            x: parent.width - 22px;
-            width: 22px;
+            // A fixed 20px box, right-aligned 16px from the panel edge
+            // (the body's padding). The glyph is left-aligned in that
+            // box so a Nerd Font's extra advance can't clip.
+            text: location-shown ? "󰈉" : "󰈈";
+            x: parent.width - 20px;
+            width: 20px;
             height: parent.height;
             font-size: 16px;
             color: eye-touch.has-hover ? accent : muted-ink;
@@ -856,7 +857,9 @@ component ShowPill inherits Rectangle {
     in property <color> hover-bg;
     callback command(string);
     // Where the interval chip's centre is, for the popover above it.
-    out property <length> chip-centre: row.x + chip.x + chip.width / 2;
+    // chip sits in chip-col; chip.x alone is 0 and would pin the
+    // popover to the pill's left edge.
+    out property <length> chip-centre: row.x + chip-col.x + chip.x + chip.width / 2;
     height: 46px;
     background: panel;
     border-radius: 10px;
@@ -880,7 +883,7 @@ component ShowPill inherits Rectangle {
         Rectangle {
             width: 4px;
         }
-        VerticalLayout {
+        chip-col := VerticalLayout {
             alignment: center;
             chip := Rectangle {
                 width: 40px;

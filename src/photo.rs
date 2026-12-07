@@ -1,20 +1,24 @@
 //! What a photo's EXIF says (DESIGN §5): its orientation, and the CAMERA
 //! and LOCATION rows of the viewer's info panel.
 //!
-//! Read with kamadak-exif on a worker (the decode thread), from at most
-//! [`HEADER_CAP`] bytes at the start of the file: the JPEG APP1 segment,
-//! the PNG eXIf chunk, the WebP EXIF chunk or a TIFF's first IFDs. A file
-//! that is broken, truncated or not a photo at all just has no metadata;
-//! nothing here panics or reads past the cap. RAW, HEIC, XMP and IPTC are
-//! not read.
+//! Read with kamadak-exif on a worker (the decode thread), trying the
+//! first [`HEADER_PROBE`] bytes and reading up to [`HEADER_CAP`] only
+//! when that prefix has no EXIF: the JPEG APP1 segment, the PNG eXIf
+//! chunk, the WebP EXIF chunk or a TIFF's first IFDs. A file that is
+//! broken, truncated or not a photo at all just has no metadata; nothing
+//! here panics or reads past the cap. RAW, HEIC, XMP and IPTC are not
+//! read.
 
 use std::io::Read;
 use std::path::Path;
 
 use exif::{In, Tag, Value};
 
-/// The most of a file read for its metadata. EXIF lives in the header:
-/// a JPEG's APP1 segment is at most 64 KiB and comes first.
+/// First pass: a JPEG's APP1 segment is at most 64 KiB and comes first,
+/// so most photos don't need more than this.
+pub const HEADER_PROBE: u64 = 64 * 1024;
+/// Fallback cap when the probe has no EXIF (a TIFF or WebP can keep it
+/// further in). Never read more than this.
 pub const HEADER_CAP: u64 = 512 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,14 +80,31 @@ impl Location {
 }
 
 /// Read `path`'s metadata, never more than [`HEADER_CAP`] bytes of it.
-/// Anything unreadable is an empty [`Photo`].
+/// The first [`HEADER_PROBE`] bytes are tried first, and the rest of the
+/// cap is read only when that prefix has no EXIF, so a phone JPEG does
+/// not pull in half a megabyte. Anything unreadable is an empty [`Photo`].
 pub fn read(path: &Path) -> Photo {
     let Ok(file) = crate::picture::open_regular(path) else {
         return Photo::default();
     };
     let mut head = Vec::new();
-    if file.take(HEADER_CAP).read_to_end(&mut head).is_err() {
+    let mut probe = file.take(HEADER_PROBE);
+    if probe.read_to_end(&mut head).is_err() {
         return Photo::default();
+    }
+    if let Some(photo) = try_parse(&head) {
+        return photo;
+    }
+    if (head.len() as u64) < HEADER_PROBE {
+        return Photo::default();
+    }
+    let file = probe.into_inner();
+    if file
+        .take(HEADER_CAP - HEADER_PROBE)
+        .read_to_end(&mut head)
+        .is_err()
+    {
+        return parse(&head);
     }
     parse(&head)
 }
@@ -91,15 +112,22 @@ pub fn read(path: &Path) -> Photo {
 /// Parse a file's first bytes. Never panics: a parser bug on a hostile
 /// file costs the metadata, not the viewer.
 pub fn parse(head: &[u8]) -> Photo {
-    std::panic::catch_unwind(|| parse_inner(head)).unwrap_or_default()
+    try_parse(head).unwrap_or_default()
 }
 
-fn parse_inner(head: &[u8]) -> Photo {
-    let mut cursor = std::io::Cursor::new(head);
-    let Ok(exif) = exif::Reader::new().read_from_container(&mut cursor) else {
-        return Photo::default();
-    };
-    from_exif(&exif)
+/// `Some` when the prefix contains an EXIF block, even if every tag is
+/// empty. `None` when there is no EXIF (or the parser panicked), so the
+/// reader can try a larger cap.
+fn try_parse(head: &[u8]) -> Option<Photo> {
+    std::panic::catch_unwind(|| {
+        let mut cursor = std::io::Cursor::new(head);
+        exif::Reader::new()
+            .read_from_container(&mut cursor)
+            .ok()
+            .map(|exif| from_exif(&exif))
+    })
+    .ok()
+    .flatten()
 }
 
 fn field(exif: &exif::Exif, tag: Tag) -> Option<&Value> {
@@ -632,6 +660,24 @@ mod tests {
         assert_eq!(read(&dir.join("ok.jpg")).camera.len(), 6);
         assert_eq!(read(&dir.join("missing.jpg")), Photo::default());
         assert_eq!(read(&dir), Photo::default(), "a folder is not a photo");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exif_past_the_probe_is_still_read() {
+        let dir = std::env::temp_dir().join(format!("robin-photo-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let canon = jpeg_with(&plain_jpeg(16, 8), &Exif::canon());
+        // EXIF starts after the 64 KiB probe but inside the 512 KiB cap.
+        let mut mid = vec![0xff, 0xd8];
+        mid.extend(std::iter::repeat_n(0u8, HEADER_PROBE as usize + 16));
+        mid.extend_from_slice(&canon[2..]);
+        std::fs::write(dir.join("mid.jpg"), &mid).unwrap();
+        assert_eq!(read(&dir.join("mid.jpg")).camera.len(), 6);
+        // And a normal JPEG is still found in the probe, not only after.
+        std::fs::write(dir.join("ok.jpg"), &canon).unwrap();
+        assert_eq!(read(&dir.join("ok.jpg")).camera.len(), 6);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

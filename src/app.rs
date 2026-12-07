@@ -880,11 +880,12 @@ impl Controller {
         }
     }
 
-    /// The eye on LOCATION: show the coordinates until the viewer closes.
-    pub fn reveal_location(&mut self) -> Action {
+    /// The eye on LOCATION: show or hide the coordinates. Once revealed,
+    /// the setting carries across photos until the viewer closes.
+    pub fn toggle_location(&mut self) -> Action {
         match self.viewer.as_mut() {
-            Some(v) if !v.location_shown => {
-                v.location_shown = true;
+            Some(v) => {
+                v.location_shown = !v.location_shown;
                 Action::Redraw
             }
             _ => Action::None,
@@ -5274,7 +5275,7 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
     });
     let (w_vl, st_vl) = (ui.as_weak(), state.clone());
     ui.on_view_location_reveal(move || {
-        let action = st_vl.borrow_mut().ctl.reveal_location();
+        let action = st_vl.borrow_mut().ctl.toggle_location();
         if let Some(ui) = w_vl.upgrade() {
             apply(&ui, &st_vl, action);
         }
@@ -9990,22 +9991,37 @@ mod tests {
     }
 
     #[test]
-    fn location_stays_hidden_until_the_eye_is_clicked() {
+    fn location_stays_hidden_until_the_eye_is_clicked_and_hides_again() {
         let mut c = setup("show-loc");
         select(&mut c, "a.jpg");
         c.key(keys::RETURN, false, false);
         assert!(!c.viewer.as_ref().unwrap().location_shown);
-        assert_eq!(c.reveal_location(), Action::Redraw);
-        assert_eq!(c.reveal_location(), Action::None);
+        assert_eq!(c.toggle_location(), Action::Redraw);
+        assert!(c.viewer.as_ref().unwrap().location_shown);
         c.key("l", false, false);
         assert!(
             c.viewer.as_ref().unwrap().location_shown,
-            "until the viewer closes"
+            "carries across photos"
         );
+        assert_eq!(
+            c.toggle_location(),
+            Action::Redraw,
+            "the eye hides it again"
+        );
+        assert!(!c.viewer.as_ref().unwrap().location_shown);
+        c.key("l", false, false);
+        assert!(
+            !c.viewer.as_ref().unwrap().location_shown,
+            "hidden stays hidden on the next photo"
+        );
+        assert_eq!(c.toggle_location(), Action::Redraw);
         c.close_viewer();
         select(&mut c, "a.jpg");
         c.key(keys::RETURN, false, false);
-        assert!(!c.viewer.as_ref().unwrap().location_shown, "hidden again");
+        assert!(
+            !c.viewer.as_ref().unwrap().location_shown,
+            "hidden again when the viewer reopens"
+        );
     }
 
     #[test]
