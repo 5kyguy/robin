@@ -159,6 +159,11 @@ pub fn known(view: &str) -> bool {
             | "menu-file-edge"
             | "menu-file-greyed"
             | "menu-file-phone"
+            | "menu-keyboard"
+            | "menu-typeahead"
+            | "menu-submenu-keyboard"
+            | "dialog-tab-unlock"
+            | "dialog-tab-conflict"
             | "rename-inline"
             | "rename-collision"
             | "rename-invalid"
@@ -441,7 +446,7 @@ fn apply_scene(ui: &AppWindow, view: &str) {
         }
         _ => {}
     }
-    if matches!(view, "conflict" | "conflict-all") {
+    if matches!(view, "conflict" | "conflict-all" | "dialog-tab-conflict") {
         ui.set_conflict_note(crate::app::cancel_note(false).into());
     }
     let kept = |path: &str, reason| crate::fsops::KeptEntry {
@@ -480,6 +485,11 @@ fn apply_scene(ui: &AppWindow, view: &str) {
     ui.set_refusal_title(refused.title.as_str().into());
     ui.set_refusal_can_copy(refused.can_copy_instead);
     ui.set_dialog_focus(i32::from(refused.can_copy_instead));
+    if view == "dialog-tab-conflict" {
+        // Shift+Tab twice from the default [Skip]: the checkbox is first.
+        ui.set_dialog_tab(true);
+        ui.set_dialog_focus(4);
+    }
     ui.set_refusal_dismiss(refused.dismiss_label.into());
     ui.set_refusal_notes(refused.note_count() as i32);
     ui.set_refusal_lines(ModelRc::new(Rc::new(VecModel::from(
@@ -511,7 +521,7 @@ fn apply_scene(ui: &AppWindow, view: &str) {
             "confirm-delete" => "delete",
             "confirm-trash-no-trash" | "phone-no-trash" => "trash-no",
             "confirm-delete-permanent" => "delete",
-            "conflict" => "conflict",
+            "conflict" | "dialog-tab-conflict" => "conflict",
             "conflict-all" => "conflict-all",
             "conflict-live"
             | "merge-dialog"
@@ -536,7 +546,8 @@ fn apply_scene(ui: &AppWindow, view: &str) {
             "device-unlock"
             | "device-unlock-wrong"
             | "device-unlocking"
-            | "device-unlock-error" => "unlock",
+            | "device-unlock-error"
+            | "dialog-tab-unlock" => "unlock",
             "shortcuts-browser" | "shortcuts-viewer" => "shortcuts",
             _ => "",
         }
@@ -932,6 +943,7 @@ fn places(view: &str) -> Vec<Place> {
         view,
         "device-unmounted"
             | "device-plugged"
+            | "dialog-tab-unlock"
             | "device-unlock"
             | "device-unlock-wrong"
             | "device-power-off"
@@ -949,6 +961,7 @@ fn places(view: &str) -> Vec<Place> {
     if matches!(
         view,
         "device-unlock"
+            | "dialog-tab-unlock"
             | "device-unlock-wrong"
             | "device-locked"
             | "device-unlocking"
@@ -1449,6 +1462,14 @@ pub(crate) fn set_cell(
 fn file_menu_scene(ui: &AppWindow, view: &str, size: (u32, u32)) {
     use crate::menus::{file_menu_for, FileCtx};
     use slint::Model;
+    // The menu's one highlight, on the line with this label.
+    let focus_on = |label: &str| {
+        let items = ui.get_file_menu_items();
+        let at = (0..items.row_count())
+            .find(|&i| items.row_data(i).is_some_and(|m| m.label == label))
+            .map_or(-1, |i| i as i32);
+        ui.set_menu_focus(at);
+    };
     let menu = |ctx: FileCtx, at: (f32, f32), tip: Option<&str>| {
         let lines = file_menu_for(&ctx, false);
         let tip_line = tip
@@ -1492,6 +1513,34 @@ fn file_menu_scene(ui: &AppWindow, view: &str, size: (u32, u32)) {
         "menu-file-edge" => {
             select(&["r2-portrait-001.png"]);
             menu(one, (size.0 as f32 - 24.0, size.1 as f32 - 40.0), None);
+        }
+        // Opened with the Menu key: the first line is focused, then
+        // ↓ ↓ ↓ ↓ to Rename (the greyed Paste is skipped).
+        "menu-keyboard" => {
+            select(&[photo]);
+            menu(one, (280.0, 150.0), None);
+            focus_on("Rename");
+        }
+        // "co" typed: Copy. The word has no frame of its own; the line
+        // it lands on is the whole result.
+        "menu-typeahead" => {
+            select(&[photo]);
+            menu(one, (280.0, 150.0), None);
+            focus_on("Copy");
+        }
+        // The background menu, Sort by › opened with → on its first line.
+        "menu-submenu-keyboard" => {
+            let (items, subs) = crate::menus::background_preview(false);
+            let line = items.iter().position(|m| m.label == "Sort by").unwrap_or(0);
+            ui.set_file_menu_items(ModelRc::new(Rc::new(VecModel::from(items))));
+            ui.set_menu_sub_items(ModelRc::new(Rc::new(VecModel::from(subs[line].clone()))));
+            ui.set_menu_sub_line(line as i32);
+            ui.set_menu_sub_focus(0);
+            ui.set_menu_focus(line as i32);
+            ui.set_menu_at_x(240.0);
+            ui.set_menu_at_y(130.0);
+            ui.set_menu_tip_line(-1);
+            ui.set_overlay("menu-file".into());
         }
         "menu-file-greyed" => {
             select(&[photo, "dune-sunset-0413.jpg"]);
@@ -1915,7 +1964,13 @@ fn fileops_scene(ui: &AppWindow, view: &str) {
         }
         "open-with" | "open-with-search" | "open-with-empty" | "open-with-always"
         | "open-with-480" => open_with_mock(ui, view),
-        "device-unlock" | "device-unlock-wrong" | "device-unlocking" | "device-unlock-error" => {
+        "device-unlock"
+        | "device-unlock-wrong"
+        | "device-unlocking"
+        | "device-unlock-error"
+        | "dialog-tab-unlock" => {
+            // Tab once from the field: the eye has the ring.
+            ui.set_unlock_focus(i32::from(view == "dialog-tab-unlock"));
             ui.set_unlock_name("SANDISK".into());
             // Masked by the field: ten bullets, as typed.
             ui.set_unlock_text("••••••••••".into());

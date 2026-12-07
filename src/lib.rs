@@ -11,6 +11,7 @@ pub mod delegate;
 pub mod devices;
 pub mod error;
 pub mod fixture;
+pub mod focus;
 pub mod fsops;
 pub mod gvfs;
 pub mod instance;

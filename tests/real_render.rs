@@ -134,6 +134,11 @@ fn scripted_views_render_through_the_real_app() {
         ("phones-rename-refused-reached", 800),
         // The file menu, inline rename and Properties.
         ("context-menu", 800),
+        ("menu-keyboard", 800),
+        ("menu-typeahead", 800),
+        ("menu-submenu-keyboard", 800),
+        ("dialog-tab-unlock", 800),
+        ("dialog-tab-conflict", 800),
         ("context-menu-edge", 800),
         ("context-menu-multi", 800),
         ("devices-menu-read-only", 800),
