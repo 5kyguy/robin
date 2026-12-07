@@ -26,6 +26,78 @@ fn device_toast(ui: &AppWindow, tone: &str, text: &str, first: &str, second: &st
     crate::app::set_toast_rows(ui, &crate::app::detail_rows(&[], false, false));
 }
 
+/// The Open with… dialog on a made-up set of apps in a throwaway home,
+/// so the frame never reads the machine's own.
+fn open_with_mock(ui: &AppWindow, view: &str) {
+    let home = std::env::temp_dir().join(format!("robin-mock-open-with-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).expect("a temp folder for the mock apps");
+    let made = crate::fixture::seed_apps(&home);
+    let dirs = crate::apps::AppDirs::under(&home);
+    let chooser = crate::apps::Chooser::build(&dirs, &home.join("Pictures/dune-sunset-0412.jpg"));
+    let _ = std::fs::remove_dir_all(&home);
+    made.expect("seeding the mock apps");
+    let query = match view {
+        "open-with-search" => "edit",
+        "open-with-empty" => "gimpp",
+        _ => "",
+    };
+    let lines = chooser.lines(query);
+    // The pick the live frames end on: GIMP, except where it is hidden.
+    let picked = chooser
+        .choices
+        .iter()
+        .position(|c| c.app.name == "GIMP")
+        .filter(|_| view != "open-with-empty");
+    let rows: Vec<crate::AppRow> = lines
+        .iter()
+        .map(|l| match *l {
+            crate::apps::Line::Header(t) => crate::AppRow {
+                header: true,
+                name: t.into(),
+                ..Default::default()
+            },
+            crate::apps::Line::App(i) => {
+                let c = &chooser.choices[i];
+                let image = match &c.icon {
+                    crate::apps::Icon::Pixels { w, h, rgba } => Some(slint::Image::from_rgba8(
+                        slint::SharedPixelBuffer::clone_from_slice(rgba, *w, *h),
+                    )),
+                    crate::apps::Icon::Svg(b) => slint::Image::load_from_svg_data(b).ok(),
+                    crate::apps::Icon::None => None,
+                };
+                crate::AppRow {
+                    header: false,
+                    name: c.app.name.as_str().into(),
+                    generic: c.app.generic.as_str().into(),
+                    tag: if let Some(why) = &c.off {
+                        why.as_str().into()
+                    } else if c.is_default {
+                        "Default".into()
+                    } else {
+                        "".into()
+                    },
+                    has_icon: image.is_some(),
+                    icon: image.unwrap_or_default(),
+                    picked: picked == Some(i),
+                    off: c.off.is_some(),
+                }
+            }
+        })
+        .collect();
+    ui.set_ow_title("Open \"dune-sunset-0412.jpg\" with".into());
+    ui.set_ow_query(query.into());
+    ui.set_ow_empty(if rows.is_empty() {
+        format!("No apps match \"{query}\"").into()
+    } else {
+        "".into()
+    });
+    ui.set_ow_rows(ModelRc::new(Rc::new(VecModel::from(rows))));
+    ui.set_ow_can_open(picked.is_some());
+    ui.set_ow_always_label(chooser.always_label().into());
+    ui.set_ow_always(view == "open-with-always");
+}
+
 pub fn known(view: &str) -> bool {
     matches!(
         view,
@@ -109,6 +181,11 @@ pub fn known(view: &str) -> bool {
             | "rename-invalid"
             | "rename-grid"
             | "properties"
+            | "open-with"
+            | "open-with-search"
+            | "open-with-empty"
+            | "open-with-always"
+            | "open-with-480"
             | "props-folder-counting"
             | "props-folder-done"
             | "props-folder-partial"
@@ -476,6 +553,8 @@ fn apply_scene(ui: &AppWindow, view: &str) {
             | "move-refused-unreadable"
             | "move-refused-unreadable-two"
             | "move-refused-many" => "move-refused",
+            "open-with" | "open-with-search" | "open-with-empty" | "open-with-always"
+            | "open-with-480" => "open-with",
             "device-menu" => "menu-device",
             "device-unlock"
             | "device-unlock-wrong"
@@ -2076,6 +2155,8 @@ fn fileops_scene(ui: &AppWindow, view: &str) {
             ui.set_menu_at_x(150.0);
             ui.set_menu_at_y(312.0);
         }
+        "open-with" | "open-with-search" | "open-with-empty" | "open-with-always"
+        | "open-with-480" => open_with_mock(ui, view),
         "device-unlock"
         | "device-unlock-wrong"
         | "device-unlocking"

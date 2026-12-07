@@ -176,6 +176,20 @@ export struct KeyRow {
     label: string,
 }
 
+// One line of the Open with list (DESIGN §4): a section header, or an
+// app with its icon (the theme's, else the `󰀻` glyph), name, generic
+// name and a "Default" tag.
+export struct AppRow {
+    header: bool,
+    name: string,
+    generic: string,
+    tag: string,
+    icon: image,
+    has-icon: bool,
+    picked: bool,
+    off: bool,
+}
+
 // A shortcut-overlay column under its `t-label` header.
 export struct KeySection {
     title: string,
@@ -216,6 +230,59 @@ component StateButton inherits Rectangle {
     background: primary ? (button-touch.has-hover ? accent.with-alpha(0.85) : accent) : (button-touch.has-hover ? hover-bg : transparent);
     button-label := Text { text: label; font-size: 12px; color: primary ? on-accent : ink; horizontal-alignment: center; vertical-alignment: center; }
     button-touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// The Open with "Always use" checkbox (DESIGN §4): a 14px box and the
+// type's label, which wraps rather than being cut short. The box's
+// keyboard ring matches the Unlock eye.
+component AlwaysCheck inherits Rectangle {
+    in property <string> caption;
+    in property <bool> checked;
+    in property <bool> ring;
+    in property <color> ink;
+    in property <color> accent;
+    in property <color> on-accent;
+    in property <color> line-ink;
+    callback clicked;
+    height: max(32px, always-label.preferred-height);
+    accessible-role: checkbox;
+    accessible-label: caption;
+    accessible-checked: checked;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Rectangle {
+            width: 14px;
+            height: parent.height;
+            Rectangle {
+                y: (parent.height - 14px) / 2;
+                width: 14px;
+                height: 14px;
+                border-radius: 2px;
+                border-color: ring ? accent : line-ink;
+                border-width: ring ? 2px : 1px;
+                background: checked ? accent : transparent;
+                if checked: Text { text: "󰄬"; font-size: 12px; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            if ring: Rectangle {
+                x: -4px;
+                y: (parent.height - 22px) / 2;
+                width: 22px;
+                height: 22px;
+                border-radius: 4px;
+                border-width: 2px;
+                border-color: accent;
+            }
+        }
+        always-label := Text {
+            text: caption;
+            font-size: 12px;
+            color: ink;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 // One menu panel (DESIGN §7), shared by every context menu and every
@@ -1476,6 +1543,36 @@ export component AppWindow inherits Window {
     callback unlock-submit(string);
     callback unlock-cancel();
     callback unlock-toggle();
+
+    // Open with: the chooser dialog. `open-with` is the --render-mock
+    // frame, `open-with-live` the real dialog. Lines are 36 tall, headers
+    // 28; the app's `ow-reveal-y` is the top of the line to keep in view,
+    // and bumping `ow-reveal` scrolls to it.
+    in property <string> ow-title: "";
+    in property <string> ow-query: "";
+    in property <[AppRow]> ow-rows;
+    in property <string> ow-empty: "";
+    in property <bool> ow-can-open: false;
+    in property <string> ow-always-label: "";
+    in property <bool> ow-always: false;
+    in property <int> ow-reveal: 0;
+    in property <length> ow-reveal-y: 0px;
+    callback ow-search(string);
+    callback ow-pick(int);
+    callback ow-activate(int);
+    callback ow-move(int);
+    callback ow-confirm();
+    callback ow-cancel();
+    callback ow-toggle-always();
+    callback ow-step(bool);
+    callback ow-key-activate(bool);
+    callback ow-button-dir(int);
+    // A click went to a stop: the ring goes. 0 search, 1 list, 2 checkbox, 3 Cancel, 4 Open.
+    callback ow-pointer(int);
+    // The stop with the keyboard, or -1 when the ring is hidden.
+    in property <int> ow-focus: -1;
+    // The current stop even when the ring is hidden, so Tab can move the field's focus.
+    in property <int> ow-stop: 0;
     // Which stop has the keyboard: 0 the field, 1 the eye, 2 [Cancel],
     // 3 [Unlock]. Tab (true) and Shift+Tab (false) step it in Rust; Enter
     // or Space on a stop off the field press it, with what is typed.
@@ -3533,6 +3630,315 @@ export component AppWindow inherits Window {
                             root.unlock-pointer();
                             root.unlock-submit(unlock-field.text);
                         }
+                    }
+                }
+            }
+            }
+        }
+    }
+
+    // Open with… (DESIGN §4): min(480, window − 32) wide, a focused search
+    // field, RECOMMENDED and OTHER APPS under `t-label` headers, then
+    // [Always use for …] at the left of [Cancel] [Open]. Up and Down move
+    // the pick, Enter opens it, Esc cancels. Tab walks the stops.
+    if !harness && (overlay == "open-with" || overlay == "open-with-live"): Rectangle {
+        property <bool> live: overlay == "open-with-live";
+        // Ring after keyboard use only (`ow-focus`); `ow-stop` is the
+        // current stop even after a click, so the field can give up focus.
+        property <int> at: root.ow-focus;
+        property <int> stop: root.ow-stop;
+        changed stop => {
+            if live {
+                if stop == 0 { ow-field.focus(); } else { ow-keys.focus(); }
+            }
+        }
+        background: #000000.with-alpha(0.6);
+        TouchArea { clicked => { if live { root.ow-cancel(); } } }
+        ow-dlg := Rectangle {
+            width: min(480px, parent.width - 32px);
+            height: min(560px, parent.height - 32px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: surface;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: hairline;
+            // Own FocusScope so Tab, Space and the button-row arrows
+            // work when the search field doesn't have the keys.
+            ow-keys := FocusScope {
+                width: 100%;
+                height: 100%;
+                // Footer height (DESIGN §4): 72 when the checkbox is on
+                // its own row (32 + 8 + 32), else 32 with the buttons.
+                property <length> always-w: 22px + always-measure.preferred-width;
+                property <length> btns-w: ow-cancel.width + 8px + ow-open.width;
+                property <bool> ow-stacked: always-w + 16px + btns-w > parent.width - 40px;
+                property <length> ow-foot-h: ow-stacked ? 72px : 32px;
+                capture-key-pressed(e) => {
+                    if !live { return reject; }
+                    if e.text == Key.Escape {
+                        root.ow-cancel();
+                        return accept;
+                    }
+                    if e.text == Key.Tab {
+                        root.ow-step(true);
+                        return accept;
+                    }
+                    if e.text == Key.Backtab {
+                        root.ow-step(false);
+                        return accept;
+                    }
+                    if e.text == Key.UpArrow && (stop == 0 || stop == 1) {
+                        root.ow-move(-1);
+                        return accept;
+                    }
+                    if e.text == Key.DownArrow && (stop == 0 || stop == 1) {
+                        root.ow-move(1);
+                        return accept;
+                    }
+                    if e.text == Key.LeftArrow {
+                        if stop == 0 { return reject; }
+                        if stop == 3 || stop == 4 { root.ow-button-dir(-1); }
+                        return accept;
+                    }
+                    if e.text == Key.RightArrow {
+                        if stop == 0 { return reject; }
+                        if stop == 3 || stop == 4 { root.ow-button-dir(1); }
+                        return accept;
+                    }
+                    if e.text == " " {
+                        if stop == 0 { return reject; }
+                        root.ow-key-activate(false);
+                        return accept;
+                    }
+                    if e.text == Key.Return {
+                        root.ow-key-activate(true);
+                        return accept;
+                    }
+                    if stop != 0 { return accept; }
+                    return reject;
+                }
+            TouchArea { }
+            Text { text: root.ow-title; x: 20px; y: 18px; width: parent.width - 40px; height: 22px; font-size: 13px; font-weight: 700; color: text; overflow: elide; vertical-alignment: center; }
+            Rectangle {
+                x: 20px;
+                y: 52px;
+                width: parent.width - 40px;
+                height: 36px;
+                border-radius: 6px;
+                background: bg;
+                // 2px accent while the field has the stop, like Unlock.
+                // The ring after a click is still the field's own border,
+                // not a dialog focus_ring on a button or the checkbox.
+                border-width: stop == 0 ? 2px : 1px;
+                border-color: stop == 0 ? accent : line;
+                TouchArea { clicked => { if live { root.ow-pointer(0); ow-field.focus(); } } }
+                ow-field := TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text: root.ow-query;
+                    accessible-label: "Search apps";
+                    font-size: 12px;
+                    color: text;
+                    selection-background-color: accent.with-alpha(0.45);
+                    selection-foreground-color: text;
+                    vertical-alignment: center;
+                    single-line: true;
+                    read-only: !live;
+                    init => {
+                        if live {
+                            self.focus();
+                        }
+                    }
+                    edited => { root.ow-search(self.text); }
+                    accepted => { root.ow-key-activate(true); }
+                }
+                if ow-field.text == "": Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text: "Search apps";
+                    font-size: 12px;
+                    color: muted;
+                    vertical-alignment: center;
+                }
+            }
+            ow-list := Flickable {
+                x: 12px;
+                y: 96px;
+                width: parent.width - 24px;
+                height: parent.height - 96px - 16px - 14px - ow-foot-h;
+                viewport-height: ow-lines.preferred-height;
+                property <int> ow-reveal-tick: root.ow-reveal;
+                changed ow-reveal-tick => {
+                    if root.ow-reveal-y < -self.viewport-y {
+                        self.viewport-y = -root.ow-reveal-y;
+                    } else if root.ow-reveal-y + 36px > -self.viewport-y + self.height {
+                        self.viewport-y = -(root.ow-reveal-y + 36px - self.height);
+                    }
+                }
+                ow-lines := VerticalLayout {
+                    width: parent.width;
+                    alignment: start;
+                    for r[i] in root.ow-rows: Rectangle {
+                        height: r.header ? 28px : 36px;
+                        if r.header: Text {
+                            x: 8px;
+                            y: 10px;
+                            width: parent.width - 16px;
+                            height: 14px;
+                            text: r.name;
+                            font-size: 11px;
+                            font-weight: 700;
+                            letter-spacing: 1px;
+                            color: muted;
+                            vertical-alignment: center;
+                        }
+                        if !r.header: Rectangle {
+                            border-radius: 6px;
+                            opacity: r.off ? 0.42 : 1;
+                            background: !r.off && r.picked ? selected : (!r.off && ow-touch.has-hover ? hover : transparent);
+                            accessible-role: list-item;
+                            accessible-label: r.name;
+                            if r.has-icon: Image {
+                                x: 8px;
+                                y: 8px;
+                                width: 20px;
+                                height: 20px;
+                                source: r.icon;
+                                image-fit: contain;
+                            }
+                            if !r.has-icon: Text {
+                                x: 8px;
+                                y: 8px;
+                                width: 20px;
+                                height: 20px;
+                                text: "󰀻";
+                                font-size: 16px;
+                                color: muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            HorizontalLayout {
+                                x: 36px;
+                                width: parent.width - 36px - 8px;
+                                height: parent.height;
+                                spacing: 8px;
+                                Text {
+                                    text: r.name;
+                                    font-size: 12px;
+                                    color: text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 0;
+                                }
+                                Text {
+                                    text: r.generic;
+                                    font-size: 11px;
+                                    color: muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                if r.tag != "": Text {
+                                    text: r.tag;
+                                    font-size: 11px;
+                                    color: muted;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 0;
+                                }
+                            }
+                            ow-touch := TouchArea {
+                                mouse-cursor: r.off ? MouseCursor.default : MouseCursor.pointer;
+                                clicked => { if live && !r.off { root.ow-pointer(1); root.ow-pick(i); } }
+                                double-clicked => { if live && !r.off { root.ow-pointer(1); root.ow-activate(i); } }
+                            }
+                        }
+                    }
+                }
+                if root.ow-empty != "": Text {
+                    y: 0px;
+                    width: parent.width;
+                    height: ow-list.height;
+                    text: root.ow-empty;
+                    font-size: 12px;
+                    color: muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+            // Thin muted thumb, only while the list overflows, same as
+            // the #45 toast-stack scrollbar.
+            if ow-lines.preferred-height > ow-list.height: Rectangle {
+                x: parent.width - 8px;
+                y: ow-list.y + (-ow-list.viewport-y) / (ow-lines.preferred-height - ow-list.height) * (ow-list.height - self.height);
+                width: 3px;
+                height: max(24px, ow-list.height * ow-list.height / ow-lines.preferred-height);
+                border-radius: 1.5px;
+                background: muted;
+            }
+            always-measure := Text {
+                x: 0px;
+                y: 0px;
+                text: root.ow-always-label;
+                font-size: 12px;
+                opacity: 0;
+            }
+            ow-foot-bg := Rectangle {
+                x: 10px;
+                y: ow-footer.y - 6px;
+                width: parent.width - 20px;
+                height: parent.height - self.y - 1px;
+                background: surface;
+            }
+            ow-footer := VerticalLayout {
+                x: 20px;
+                y: parent.height - 16px - self.height;
+                width: parent.width - 40px;
+                spacing: 8px;
+                // 14px box + 8px to the text, then the label at its natural
+                // width. Stack when that, a 16px gap, and the buttons
+                // don't fit on one line (DESIGN §4). Preferred-height
+                // doesn't always see the conditional row, so the height
+                // is set from `stacked` directly (72 = 32 + 8 + 32).
+                property <bool> stacked: ow-stacked;
+                height: ow-foot-h;
+                if stacked: AlwaysCheck {
+                    caption: root.ow-always-label;
+                    checked: root.ow-always;
+                    ring: at == 2;
+                    ink: root.text; accent: root.accent; on-accent: root.on-accent; line-ink: root.line;
+                    clicked => { if live { root.ow-pointer(2); root.ow-toggle-always(); } }
+                }
+                HorizontalLayout {
+                    height: 32px;
+                    if !stacked: AlwaysCheck {
+                        caption: root.ow-always-label;
+                        checked: root.ow-always;
+                        ring: at == 2;
+                        ink: root.text; accent: root.accent; on-accent: root.on-accent; line-ink: root.line;
+                        clicked => { if live { root.ow-pointer(2); root.ow-toggle-always(); } }
+                    }
+                    // At least 16px from the label to [Cancel] when they
+                    // share the row; otherwise this just pushes the buttons
+                    // to the right.
+                    Rectangle { horizontal-stretch: 1; min-width: stacked ? 0px : 16px; }
+                    ow-cancel := StateButton {
+                        label: "Cancel";
+                        ring: at == 3;
+                        ink: root.text; line-ink: root.line; accent: root.accent; on-accent: root.on-accent; hover-bg: root.hover;
+                        clicked => { if live { root.ow-pointer(3); root.ow-cancel(); } }
+                    }
+                    Rectangle { width: 8px; }
+                    ow-open := StateButton {
+                        label: "Open";
+                        primary: true;
+                        ring: at == 4;
+                        opacity: root.ow-can-open ? 1 : 0.42;
+                        ink: root.text; line-ink: root.line; accent: root.accent; on-accent: root.on-accent; hover-bg: root.hover;
+                        clicked => { if live && root.ow-can-open { root.ow-pointer(4); root.ow-confirm(); } }
                     }
                 }
             }

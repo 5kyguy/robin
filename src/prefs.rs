@@ -81,26 +81,11 @@ impl ViewPrefs {
 
     /// Read the file, or the defaults if it is missing, unreadable or
     /// bigger than [`MAX_PREFS_BYTES`] (a few short lines, never more).
+    /// No symlinks, and anything but a regular file is ignored.
     pub fn load(path: &Path) -> Self {
-        use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
-        // No symlinks, and O_NONBLOCK so opening a FIFO can't wait for a
-        // writer; then anything but a regular file is ignored.
-        let Ok(file) = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-        else {
-            return Self::fresh();
-        };
-        if !file.metadata().is_ok_and(|m| m.is_file()) {
-            return Self::fresh();
-        }
-        let mut bytes = Vec::new();
-        let cap = MAX_PREFS_BYTES as u64;
-        match file.take(cap + 1).read_to_end(&mut bytes) {
-            Ok(n) if n as u64 <= cap => Self::parse(&String::from_utf8_lossy(&bytes)),
-            _ => Self::fresh(),
+        match read_capped(path, MAX_PREFS_BYTES, false) {
+            Some(bytes) => Self::parse(&String::from_utf8_lossy(&bytes)),
+            None => Self::fresh(),
         }
     }
 
@@ -117,6 +102,43 @@ impl ViewPrefs {
         let fd = crate::safety::DirFd::open(dir)?;
         crate::fsops::replace_file(&fd, name, self.render().as_bytes())
     }
+}
+
+/// Open `path` for a small read: O_NONBLOCK so a FIFO can't wait for a
+/// writer, then anything but a regular file is refused. With `follow`
+/// false a symlink is refused too.
+fn open_regular(path: &Path, follow: bool) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = if follow {
+        libc::O_NONBLOCK
+    } else {
+        libc::O_NOFOLLOW | libc::O_NONBLOCK
+    };
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)
+        .ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+/// The whole file, or `None` if it is missing, not a regular file or
+/// longer than `cap` bytes.
+pub fn read_capped(path: &Path, cap: usize, follow: bool) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = open_regular(path, follow)?;
+    let mut bytes = Vec::new();
+    file.take(cap as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= cap).then_some(bytes)
+}
+
+/// Up to the first `n` bytes of a regular file (links followed).
+pub fn read_head(path: &Path, n: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = open_regular(path, true)?;
+    let mut bytes = Vec::new();
+    file.take(n as u64).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 #[cfg(test)]

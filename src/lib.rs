@@ -4,6 +4,7 @@
 //! after the parent directory has been checked.
 
 pub mod app;
+pub mod apps;
 pub mod cli;
 pub mod clipboard;
 pub mod delegate;

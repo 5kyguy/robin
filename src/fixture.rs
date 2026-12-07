@@ -118,6 +118,186 @@ pub fn is_marked(root: &Path) -> bool {
         && fs::read(&path).is_ok_and(|b| b == MARKER_TEXT)
 }
 
+/// The fixture's installed apps for the Open with… frames, all inside
+/// the fixture home: `.desktop` files, a few icons (SVG and PNG; two
+/// apps have none, so the fallback glyph shows), the mime tables for
+/// JPEG, PNG and friends, and a `mimeapps.list` that makes Image Viewer
+/// the system default for JPEGs. Nothing of the host's is read.
+pub fn seed_apps(home: &Path) -> Result<()> {
+    // (id, name, generic name, MimeType, keywords, icon)
+    type Seed = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        Option<(&'static str, &'static str)>,
+    );
+    let apps: [Seed; 12] = [
+        (
+            "image-viewer",
+            "Image Viewer",
+            "Viewer",
+            "image/jpeg;image/png;image/gif;",
+            "photo;picture;",
+            Some(("svg", "#2f8fe0")),
+        ),
+        (
+            "gimp",
+            "GIMP",
+            "Image Editor",
+            "image/jpeg;image/png;image/svg+xml;",
+            "paint;retouch;",
+            Some(("svg", "#e8742a")),
+        ),
+        (
+            "inkscape",
+            "Inkscape",
+            "Vector Graphics Editor",
+            "image/svg+xml;image/png;image/jpeg;",
+            "draw;vector;",
+            Some(("png", "#3b3b3b")),
+        ),
+        (
+            "krita",
+            "Krita",
+            "Digital Painting",
+            "image/png;image/jpeg;",
+            "paint;sketch;",
+            Some(("svg", "#c04a9b")),
+        ),
+        (
+            "files",
+            "Files",
+            "File Manager",
+            "inode/directory;",
+            "folder;",
+            Some(("png", "#d9a521")),
+        ),
+        (
+            "browser",
+            "Web Browser",
+            "Internet",
+            "text/html;application/pdf;",
+            "web;internet;",
+            Some(("svg", "#3aa56b")),
+        ),
+        (
+            "writer",
+            "Writer",
+            "Word Processor",
+            "application/vnd.oasis.opendocument.text;",
+            "document;",
+            Some(("png", "#2f5fd0")),
+        ),
+        (
+            "editor",
+            "Text Editor",
+            "Text Editor",
+            "text/plain;text/markdown;",
+            "notes;",
+            Some(("png", "#7a7f87")),
+        ),
+        (
+            "player",
+            "Media Player",
+            "Video Player",
+            "video/mp4;audio/mpeg;",
+            "movie;music;",
+            Some(("svg", "#e8892a")),
+        ),
+        (
+            "zathura",
+            "Zathura",
+            "Document Viewer",
+            "application/pdf;",
+            "pdf;",
+            None,
+        ),
+        (
+            "archives",
+            "Archive Manager",
+            "Archiver",
+            "application/zip;",
+            "zip;tar;",
+            None,
+        ),
+        (
+            "calc",
+            "Calculator",
+            "Calculator",
+            "",
+            "math;",
+            Some(("svg", "#8a56d8")),
+        ),
+    ];
+    let apps_dir = ".local/share/applications";
+    for (id, name, generic, mime, kw, icon) in apps {
+        let mut text = format!(
+            "[Desktop Entry]\nType=Application\nName={name}\nGenericName={generic}\nExec={id} %F\nKeywords={kw}\n"
+        );
+        if !mime.is_empty() {
+            text.push_str(&format!("MimeType={mime}\n"));
+        }
+        if let Some((kind, color)) = icon {
+            text.push_str(&format!("Icon=robin-fixture-{id}\n"));
+            let base = ".local/share/icons/hicolor";
+            if kind == "svg" {
+                let svg = format!(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\" viewBox=\"0 0 48 48\">\
+                     <rect x=\"3\" y=\"3\" width=\"42\" height=\"42\" rx=\"10\" fill=\"{color}\"/>\
+                     <circle cx=\"24\" cy=\"24\" r=\"10\" fill=\"#ffffff\" fill-opacity=\"0.85\"/></svg>"
+                );
+                write(
+                    home,
+                    &format!("{base}/scalable/apps/robin-fixture-{id}.svg"),
+                    svg.as_bytes(),
+                )?;
+            } else {
+                let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or(0x808080);
+                let (r, g, b) = ((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+                let img = image::RgbaImage::from_fn(48, 48, |x, y| {
+                    let edge = x < 4 || y < 4 || x >= 44 || y >= 44;
+                    let core = (14..34).contains(&x) && (14..34).contains(&y);
+                    match (edge, core) {
+                        (true, _) => image::Rgba([0, 0, 0, 0]),
+                        (_, true) => image::Rgba([255, 255, 255, 220]),
+                        _ => image::Rgba([r, g, b, 255]),
+                    }
+                });
+                let path = home.join(format!("{base}/48x48/apps/robin-fixture-{id}.png"));
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+                }
+                img.save(&path).map_err(|e| Error::Message(e.to_string()))?;
+            }
+        }
+        write(home, &format!("{apps_dir}/{id}.desktop"), text.as_bytes())?;
+    }
+    let mime = ".local/share/mime";
+    write(
+        home,
+        &format!("{mime}/globs2"),
+        b"50:image/jpeg:*.jpg\n50:image/jpeg:*.jpeg\n50:image/png:*.png\n50:image/svg+xml:*.svg\n\
+          50:text/plain:*.txt\n50:text/markdown:*.md\n50:application/pdf:*.pdf\n50:video/mp4:*.mp4\n",
+    )?;
+    write(
+        home,
+        &format!("{mime}/subclasses"),
+        b"text/markdown text/plain\nimage/svg+xml application/xml\n",
+    )?;
+    write(
+        home,
+        &format!("{mime}/image/jpeg.xml"),
+        b"<mime-type type=\"image/jpeg\"><comment>JPEG image</comment></mime-type>\n",
+    )?;
+    write(
+        home,
+        ".config/mimeapps.list",
+        b"[Default Applications]\nimage/jpeg=image-viewer.desktop;\n",
+    )
+}
+
 /// The XDG dirs, one trashed file, a folder nobody may read, and a mount
 /// table that puts the fixture on a home disk and a fake SANDISK stick.
 fn seed_home(top: &Path, root: &Path) -> Result<()> {
