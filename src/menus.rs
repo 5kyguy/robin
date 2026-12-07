@@ -163,6 +163,41 @@ pub fn file_menu_for(ctx: &FileCtx, compact: bool) -> Vec<(MenuItem, Option<File
         .collect()
 }
 
+/// Each line's top inside the menu's padding, for the tooltip and for
+/// keeping the focused line in view. Menus that don't come from
+/// [`file_menu_for`] get theirs here.
+pub fn stack(items: &mut [MenuItem], compact: bool) {
+    let line_h = if compact { 24.0 } else { 28.0 };
+    let mut top = 0.0;
+    for it in items {
+        it.top = top;
+        top += if it.sep { 9.0 } else { line_h };
+    }
+}
+
+/// The lines as the focus model reads them: `subs[i]` is line `i`'s
+/// submenu, empty for a plain line. Greyed lines and separators take no
+/// focus.
+pub fn nodes(items: &[MenuItem], subs: &[Vec<MenuItem>]) -> Vec<crate::focus::Node> {
+    use crate::focus::Node;
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| {
+            let kids = subs.get(i).map(Vec::as_slice).unwrap_or_default();
+            if it.sep {
+                Node::sep()
+            } else if kids.is_empty() {
+                Node::line(it.label.as_str(), !it.off)
+            } else {
+                let mut node = Node::sub(it.label.as_str(), nodes(kids, &[]));
+                node.slot.enabled = !it.off;
+                node
+            }
+        })
+        .collect()
+}
+
 /// The file menu for one file in a folder that can do everything: the
 /// `menu-file` mock frame.
 pub fn file_menu() -> Vec<MenuItem> {
@@ -191,6 +226,53 @@ pub fn background_menu() -> Vec<MenuItem> {
         item("󰆍", "Open terminal here", ""),
         item("󰋽", "Properties", ""),
     ]
+}
+
+/// The background menu's lines and submenus as DESIGN §7 lays them out,
+/// with Sort by's current choices ticked: what the keyboard frames draw
+/// to show a submenu. The live menu is built on the same component and
+/// focus model, from its own state.
+pub fn background_preview(compact: bool) -> (Vec<MenuItem>, Vec<Vec<MenuItem>>) {
+    let tick = |on: bool| if on { "󰄬" } else { "" };
+    let mut items = vec![
+        item("󰉗", "New folder", "Ctrl+Shift+N"),
+        sub("󰝒", "New file", ""),
+        sep(),
+        item("󰆒", "Paste", "Ctrl+V"),
+        item("󰒆", "Select all", "Ctrl+A"),
+        sep(),
+        sub("󰕰", "View", ""),
+        sub("󰒺", "Sort by", ""),
+        item(tick(false), "Show hidden", "Ctrl+H"),
+        sep(),
+        item("󰆍", "Open terminal here", ""),
+        item("󰌷", "Copy path", ""),
+        item("󰋽", "Properties", ""),
+    ];
+    let mut sort = vec![
+        item(tick(true), "Name", ""),
+        item(tick(false), "Size", ""),
+        item(tick(false), "Type", ""),
+        item(tick(false), "Modified", ""),
+        sep(),
+        item(tick(true), "Ascending", ""),
+        item(tick(false), "Descending", ""),
+        sep(),
+        item(tick(true), "Folders first", ""),
+    ];
+    stack(&mut items, compact);
+    stack(&mut sort, compact);
+    let subs = items
+        .iter()
+        .map(|it| {
+            if it.label == "Sort by" {
+                sort.clone()
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    (items, subs)
 }
 
 /// One overlay column: a header and (keys, what they do) lines.

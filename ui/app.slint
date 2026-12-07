@@ -197,15 +197,96 @@ component StateButton inherits Rectangle {
     in property <color> accent;
     in property <color> on-accent;
     in property <color> hover-bg;
+    // The keyboard's focus ring (DESIGN §0 `focus_ring`): 2px inside,
+    // `accent` on a plain button and `text` on a filled one.
+    in property <bool> ring;
     callback clicked;
     width: max(88px, button-label.preferred-width + 32px);
     height: 32px;
     border-radius: 6px;
-    border-width: primary ? 0px : 1px;
-    border-color: line-ink;
+    border-width: ring ? 2px : primary ? 0px : 1px;
+    border-color: ring ? (primary ? ink : accent) : line-ink;
     background: primary ? (button-touch.has-hover ? accent.with-alpha(0.85) : accent) : (button-touch.has-hover ? hover-bg : transparent);
     button-label := Text { text: label; font-size: 12px; color: primary ? on-accent : ink; horizontal-alignment: center; vertical-alignment: center; }
     button-touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// One menu panel (DESIGN §7), shared by every context menu and every
+// submenu: the item menu, the DEVICES menu, a submenu opened with `→`,
+// and the background menu built on it. Keyboard focus and the pointer
+// share one highlight (`selected`): `focus` is the focused line, and a
+// line under the pointer asks to become it through `hovered`. Lines the
+// location can't do sit at 0.42 and take no highlight.
+component MenuPanel inherits Rectangle {
+    in property <[MenuItem]> items;
+    in property <int> line-focus: -1;
+    in property <bool> compact;
+    in property <color> surface;
+    in property <color> hairline;
+    in property <color> divider;
+    in property <color> selected;
+    in property <color> ink;
+    in property <color> muted;
+    in property <color> danger;
+    out property <length> viewport-y: menu-flick.viewport-y;
+    // The panel at its natural height, before the window clamps it.
+    out property <length> list-h: menu-list.preferred-height;
+    // The pointer entered (true) or left (false) a line. Greyed lines
+    // report too, so their tooltip can show.
+    callback hovered(int, bool);
+    callback picked(int);
+    clip: true;
+    background: surface;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: hairline;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #000000.with-alpha(0.35);
+    // Keep the focused line in view in a menu taller than the window.
+    changed line-focus => {
+        if line-focus >= 0 && line-focus < items.length {
+            let line-h = compact ? 24px : 28px;
+            let top = 4px + items[line-focus].top;
+            if top + line-h + 4px > -menu-flick.viewport-y + root.height {
+                menu-flick.viewport-y = -(top + line-h + 4px - root.height);
+            } else if top - 4px < -menu-flick.viewport-y {
+                menu-flick.viewport-y = -max(0px, top - 4px);
+            }
+        }
+    }
+    menu-flick := Flickable {
+        viewport-height: menu-list.preferred-height;
+        menu-list := VerticalLayout {
+            width: parent.width;
+            padding: 4px;
+            spacing: 0px;
+            for item[i] in root.items: Rectangle {
+                height: item.sep ? 9px : (compact ? 24px : 28px);
+                if item.sep: Rectangle { x: 4px; y: 4px; width: parent.width - 8px; height: 1px; background: divider; }
+                if !item.sep: Rectangle {
+                    border-radius: 6px;
+                    opacity: item.off ? 0.42 : 1;
+                    background: !item.off && root.line-focus == i ? selected : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        Text { text: item.glyph; width: 16px; font-size: 14px; color: item.danger ? danger : muted; vertical-alignment: center; horizontal-alignment: center; }
+                        Text { text: item.label; font-size: 12px; color: item.danger ? danger : ink; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        if item.shortcut != "": Text { text: item.shortcut; font-size: 11px; color: item.danger ? danger : muted; vertical-alignment: center; }
+                        if item.sub: Text { text: "󰅂"; font-size: 12px; color: muted; vertical-alignment: center; }
+                    }
+                    line-touch := TouchArea {
+                        mouse-cursor: item.off ? MouseCursor.default : MouseCursor.pointer;
+                        clicked => { root.picked(i); }
+                        changed has-hover => {
+                            root.hovered(i, self.has-hover);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // A 2px dashed stroke (dash 6, gap 4) around its box: the valid drop
@@ -1343,6 +1424,8 @@ export component AppWindow inherits Window {
     // Interactive window. Dialog buttons are numbered left to right and the
     // focused one carries the ring; Tab, arrows, Enter, and Esc drive them.
     in property <int> dialog-focus: 0;
+    // The mock Tab frames draw the ring where `dialog-focus` says.
+    in property <bool> dialog-tab: false;
     // The danger button unlocks 600ms after the delete dialog opens.
     in property <bool> danger-armed: false;
     in property <string> confirm-noun: "3 items";
@@ -1388,6 +1471,14 @@ export component AppWindow inherits Window {
     callback unlock-submit(string);
     callback unlock-cancel();
     callback unlock-toggle();
+    // Which stop has the keyboard: 0 the field, 1 the eye, 2 [Cancel],
+    // 3 [Unlock]. Tab (true) and Shift+Tab (false) step it in Rust; Enter
+    // or Space on a stop off the field press it, with what is typed.
+    in property <int> unlock-focus: 0;
+    callback unlock-step(bool);
+    callback unlock-activate(bool, string);
+    // A click went to the field, the eye or a button: the ring goes.
+    callback unlock-pointer();
     in property <bool> toast-open: false;
     // Sticky toasts parked under the one showing now, newest first.
     // At most three are drawn in full (one when the window is under
@@ -1414,6 +1505,19 @@ export component AppWindow inherits Window {
     in property <[MenuItem]> file-menu-items;
     // Renders pin a greyed line's tooltip; live, it follows the hover.
     in property <int> menu-tip-line: -1;
+    // The one highlight in an open menu (DESIGN §7): the focused line,
+    // moved by arrows and by the pointer alike; -1 for none. A submenu
+    // opened from line `menu-sub-line` has its own lines and focus.
+    in property <int> menu-focus: -1;
+    in property <int> menu-sub-line: -1;
+    in property <int> menu-sub-focus: -1;
+    in property <[MenuItem]> menu-sub-items;
+    // The pointer entered or left a line of the menu (level 0) or its
+    // submenu (level 1).
+    callback menu-hovered(int, int, bool);
+    callback menu-sub-pick(int);
+    // The pointer was used inside a dialog: its focus ring goes.
+    callback pointer-used();
     property <int> menu-hover: -1;
     // Inline rename (DESIGN §4): the view row being edited (-1 for
     // none), the field's text, how many bytes of it start selected, the
@@ -1434,6 +1538,10 @@ export component AppWindow inherits Window {
     // How tall the list and grid show, for keeping an item in view.
     out property <length> list-view-h;
     out property <length> grid-view-h;
+    // Where the list or grid sits in the window, for opening a menu under
+    // a row from the keyboard. Kept by whichever of the two is showing.
+    out property <length> pane-x;
+    out property <length> pane-y;
     // Give the keys back to the window after an edit.
     public function focus-keys() {
         keys.focus();
@@ -1973,8 +2081,10 @@ export component AppWindow inherits Window {
                         width: parent.width;
                         height: parent.height;
                         viewport-y <=> root.list-scroll;
-                        init => { root.list-view-h = self.visible-height; }
-                        changed visible-height => { root.list-view-h = self.visible-height; }
+                        init => { root.list-view-h = self.visible-height; root.pane-x = self.absolute-position.x; root.pane-y = self.absolute-position.y; }
+                        changed visible-height => { root.list-view-h = self.visible-height; root.pane-x = self.absolute-position.x; root.pane-y = self.absolute-position.y; }
+                        changed width => { root.pane-x = self.absolute-position.x; root.pane-y = self.absolute-position.y; }
+                        changed absolute-position => { root.pane-x = self.absolute-position.x; root.pane-y = self.absolute-position.y; }
                         for row[i] in files: Rectangle {
                             width: parent.width;
                             height: row-h;
@@ -2147,8 +2257,10 @@ export component AppWindow inherits Window {
                     opacity: nav-busy ? 0.6 : 1;
                     vertical-stretch: 1;
                     viewport-y <=> root.grid-scroll;
-                    init => { root.grid-view-h = self.visible-height; }
-                    changed visible-height => { root.grid-view-h = self.visible-height; }
+                    init => { root.grid-view-h = self.visible-height; root.pane-x = self.absolute-position.x; root.pane-y = self.absolute-position.y; }
+                    changed visible-height => { root.grid-view-h = self.visible-height; root.pane-x = self.absolute-position.x; root.pane-y = self.absolute-position.y; }
+                    changed width => { root.pane-x = self.absolute-position.x; root.pane-y = self.absolute-position.y; }
+                    changed absolute-position => { root.pane-x = self.absolute-position.x; root.pane-y = self.absolute-position.y; }
                     for line in grid-rows: HorizontalLayout {
                         // Centre the columns so the spare width splits evenly.
                         padding-left: max(16px, (root.content-w - root.grid-columns * root.tile - (root.grid-columns - 1) * 8px) / 2);
@@ -3033,54 +3145,38 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        file-menu := Rectangle {
+        file-menu := MenuPanel {
             width: min(248px, parent.width - 16px);
-            height: min(file-menu-list.preferred-height, parent.height - 16px);
+            height: min(self.list-h, parent.height - 16px);
             x: menu-at-x + self.width + 8px <= parent.width ? menu-at-x : max(8px, min(menu-at-x, parent.width - 8px) - self.width);
             y: menu-at-y + self.height + 8px <= parent.height ? menu-at-y : max(8px, min(menu-at-y, parent.height - 8px) - self.height);
-            clip: true;
-            background: surface;
-            border-radius: 10px;
-            border-width: 1px;
-            border-color: hairline;
-            drop-shadow-blur: 16px;
-            drop-shadow-color: #000000.with-alpha(0.35);
-            file-menu-flick := Flickable {
-                viewport-height: file-menu-list.preferred-height;
-                file-menu-list := VerticalLayout {
-                    width: parent.width;
-                    padding: 4px;
-                    spacing: 0px;
-                    for item[i] in file-menu-items: Rectangle {
-                        height: item.sep ? 9px : (compact ? 24px : 28px);
-                        if item.sep: Rectangle { x: 4px; y: 4px; width: parent.width - 8px; height: 1px; background: divider; }
-                        if !item.sep: Rectangle {
-                            border-radius: 6px;
-                            opacity: item.off ? 0.42 : 1;
-                            background: !item.off && file-item-touch.has-hover ? selected : transparent;
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                spacing: 8px;
-                                Text { text: item.glyph; width: 16px; font-size: 14px; color: item.danger ? danger : muted; vertical-alignment: center; horizontal-alignment: center; }
-                                Text { text: item.label; font-size: 12px; color: item.danger ? danger : text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                                if item.shortcut != "": Text { text: item.shortcut; font-size: 11px; color: item.danger ? danger : muted; vertical-alignment: center; }
-                            }
-                            file-item-touch := TouchArea {
-                                mouse-cursor: item.off ? MouseCursor.default : MouseCursor.pointer;
-                                clicked => { root.file-menu-pick(i); }
-                                changed has-hover => {
-                                    if self.has-hover {
-                                        root.menu-hover = i;
-                                    } else if root.menu-hover == i {
-                                        root.menu-hover = -1;
-                                    }
-                                }
-                            }
-                        }
-                    }
+            items: file-menu-items;
+            line-focus: menu-focus;
+            compact: compact;
+            surface: surface; hairline: hairline; divider: divider; selected: selected; ink: text; muted: muted; danger: danger;
+            picked(i) => { root.file-menu-pick(i); }
+            hovered(i, over) => {
+                if over {
+                    root.menu-hover = i;
+                } else if root.menu-hover == i {
+                    root.menu-hover = -1;
                 }
+                root.menu-hovered(0, i, over);
             }
+        }
+        // A submenu opens beside the line it came from, flipped to the left
+        // where it would run off the window, and shares the one highlight.
+        if menu-sub-line >= 0 && menu-sub-line < file-menu-items.length: file-sub := MenuPanel {
+            width: min(220px, parent.width - 16px);
+            height: min(self.list-h, parent.height - 16px);
+            x: file-menu.x + file-menu.width - 4px + self.width + 8px <= parent.width ? file-menu.x + file-menu.width - 4px : max(8px, file-menu.x - self.width + 4px);
+            y: max(8px, min(file-menu.y + 4px + file-menu-items[menu-sub-line].top + file-menu.viewport-y - 4px, parent.height - 8px - self.height));
+            items: menu-sub-items;
+            line-focus: menu-sub-focus;
+            compact: compact;
+            surface: surface; hairline: hairline; divider: divider; selected: selected; ink: text; muted: muted; danger: danger;
+            picked(i) => { root.menu-sub-pick(i); }
+            hovered(i, over) => { root.menu-hovered(1, i, over); }
         }
         property <int> tip-line: menu-tip-line >= 0 ? menu-tip-line : menu-hover;
         property <length> line-h: compact ? 24px : 28px;
@@ -3088,7 +3184,7 @@ export component AppWindow inherits Window {
             width: min(file-tip-text.preferred-width + 16px, 360px);
             height: 22px;
             x: file-menu.x + file-menu.width + 4px + self.width <= parent.width - 8px ? file-menu.x + file-menu.width + 4px : max(8px, file-menu.x - 4px - self.width);
-            y: file-menu.y + 4px + file-menu-items[tip-line].top + file-menu-flick.viewport-y + (line-h - self.height) / 2;
+            y: file-menu.y + 4px + file-menu-items[tip-line].top + file-menu.viewport-y + (line-h - self.height) / 2;
             border-radius: 4px;
             background: bg;
             border-width: 1px;
@@ -3101,7 +3197,7 @@ export component AppWindow inherits Window {
     // a glyph and the name, key/value lines, [Close].
     if !harness && overlay == "properties": Rectangle {
         background: #000000.with-alpha(0.6);
-        TouchArea { }
+        TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down { root.pointer-used(); } } }
         Rectangle {
             width: min(440px, parent.width - 32px);
             height: min(20px + 22px + 12px + props-facts.length * 22px + 16px + 32px + 20px, parent.height - 32px);
@@ -3156,38 +3252,17 @@ export component AppWindow inherits Window {
     // The DEVICES row menu, at the pointer; a click anywhere else closes it.
     if !harness && overlay == "menu-device": Rectangle {
         TouchArea { clicked => { root.menu-dismiss(); } }
-        Rectangle {
+        MenuPanel {
             width: min(200px, parent.width - 16px);
-            height: min(device-menu-list.preferred-height, parent.height - 16px);
+            height: min(self.list-h, parent.height - 16px);
             x: menu-at-x + self.width + 8px <= parent.width ? menu-at-x : max(8px, min(menu-at-x, parent.width - 8px) - self.width);
             y: menu-at-y + self.height + 8px <= parent.height ? menu-at-y : max(8px, min(menu-at-y, parent.height - 8px) - self.height);
-            clip: true;
-            background: surface;
-            border-radius: 10px;
-            border-width: 1px;
-            border-color: hairline;
-            drop-shadow-blur: 16px;
-            drop-shadow-color: #000000.with-alpha(0.35);
-            device-menu-list := VerticalLayout {
-                padding: 4px;
-                spacing: 0px;
-                for item[i] in device-menu-items: Rectangle {
-                    height: item.sep ? 9px : 28px;
-                    if item.sep: Rectangle { x: 4px; y: 4px; width: parent.width - 8px; height: 1px; background: divider; }
-                    if !item.sep: Rectangle {
-                        border-radius: 6px;
-                        background: device-item-touch.has-hover ? selected : transparent;
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            spacing: 8px;
-                            Text { text: item.glyph; width: 16px; font-size: 14px; color: muted; vertical-alignment: center; horizontal-alignment: center; }
-                            Text { text: item.label; font-size: 12px; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                        }
-                        device-item-touch := TouchArea { clicked => { root.device-menu-pick(i); } }
-                    }
-                }
-            }
+            items: device-menu-items;
+            line-focus: menu-focus;
+            compact: false;
+            surface: surface; hairline: hairline; divider: divider; selected: selected; ink: text; muted: muted; danger: danger;
+            picked(i) => { root.device-menu-pick(i); }
+            hovered(i, over) => { root.menu-hovered(0, i, over); }
         }
     }
 
@@ -3200,7 +3275,7 @@ export component AppWindow inherits Window {
     if !harness && (overlay == "unlock" || overlay == "unlock-live"): Rectangle {
         property <bool> live: overlay == "unlock-live";
         background: #000000.with-alpha(0.6);
-        TouchArea { }
+        TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down { root.pointer-used(); } } }
         Rectangle {
             width: min(400px, parent.width - 32px);
             // An error line under the field grows the dialog: 24 for one
@@ -3212,6 +3287,44 @@ export component AppWindow inherits Window {
             border-radius: 10px;
             border-width: 1px;
             border-color: hairline;
+            // Tab walks field → eye → [Cancel] → [Unlock] (DESIGN §4). The
+            // order lives in Rust, with every other dialog's; this scope
+            // only forwards the keys, and moves the text cursor with it.
+            unlock-scope := FocusScope {
+                width: parent.width;
+                height: parent.height;
+                property <int> at: root.unlock-focus;
+                changed at => {
+                    if live {
+                        if self.at == 0 {
+                            unlock-field.focus();
+                        } else {
+                            self.focus();
+                        }
+                    }
+                }
+                capture-key-pressed(e) => {
+                    if !live {
+                        return reject;
+                    }
+                    if e.text == Key.Tab || e.text == Key.Backtab {
+                        root.unlock-step(!(e.modifiers.shift || e.text == Key.Backtab));
+                        return accept;
+                    }
+                    if e.text == Key.Escape {
+                        root.unlock-cancel();
+                        return accept;
+                    }
+                    // Off the field, the keys are the button's: Enter is
+                    // the default, Space presses what has the ring.
+                    if root.unlock-focus != 0 {
+                        if e.text == Key.Return || e.text == " " {
+                            root.unlock-activate(e.text == Key.Return, unlock-field.text);
+                        }
+                        return accept;
+                    }
+                    return reject;
+                }
             Text { text: "󰌾"; x: 20px; y: 18px; width: 18px; height: 22px; font-size: 16px; color: muted; vertical-alignment: center; }
             Text { text: "Unlock " + unlock-name; x: 46px; y: 18px; width: parent.width - 66px; height: 22px; font-size: 13px; font-weight: 700; color: text; overflow: elide; vertical-alignment: center; }
             Text { text: unlock-name + " is encrypted. Enter its passphrase to open it."; x: 20px; y: 46px; width: parent.width - 40px; height: 18px; font-size: 11px; color: muted; overflow: elide; vertical-alignment: center; }
@@ -3223,8 +3336,8 @@ export component AppWindow inherits Window {
                 height: 36px;
                 border-radius: 6px;
                 background: bg;
-                border-width: unlock-error != "" ? 1px : 2px;
-                border-color: unlock-error != "" ? danger : accent;
+                border-width: unlock-error != "" || unlock-focus != 0 ? 1px : 2px;
+                border-color: unlock-error != "" ? danger : unlock-focus != 0 ? line : accent;
                 opacity: unlock-busy ? 0.6 : 1;
                 unlock-keys := FocusScope {
                     x: 10px;
@@ -3287,6 +3400,7 @@ export component AppWindow inherits Window {
                     TouchArea {
                         mouse-cursor: MouseCursor.text;
                         clicked => {
+                            root.unlock-pointer();
                             unlock-field.focus();
                         }
                     }
@@ -3316,10 +3430,21 @@ export component AppWindow inherits Window {
                         mouse-cursor: pointer;
                         clicked => {
                             if live {
+                                root.unlock-pointer();
                                 root.unlock-toggle();
                             }
                             unlock-field.focus();
                         }
+                    }
+                    // The keyboard's ring (`focus_ring`: 2px, `accent`).
+                    if root.unlock-focus == 1: Rectangle {
+                        x: (parent.width - 28px) / 2;
+                        y: (parent.height - 28px) / 2;
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 4px;
+                        border-width: 2px;
+                        border-color: accent;
                     }
                 }
             }
@@ -3344,20 +3469,24 @@ export component AppWindow inherits Window {
                 spacing: 8px;
                 StateButton {
                     label: "Cancel";
+                    ring: root.unlock-focus == 2;
                     opacity: root.unlock-busy ? 0.42 : 1;
                     ink: root.text; line-ink: root.line; accent: root.accent; on-accent: root.on-accent; hover-bg: root.hover;
-                    clicked => { root.unlock-cancel(); }
+                    clicked => { root.unlock-pointer(); root.unlock-cancel(); }
                 }
                 StateButton {
                     label: root.unlock-busy ? "Unlocking…" : "Unlock";
                     primary: true;
+                    ring: root.unlock-focus == 3;
                     ink: root.text; line-ink: root.line; accent: root.accent; on-accent: root.on-accent; hover-bg: root.hover;
                     clicked => {
                         if live && !root.unlock-busy {
+                            root.unlock-pointer();
                             root.unlock-submit(unlock-field.text);
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -3370,10 +3499,11 @@ export component AppWindow inherits Window {
         // merge under the title, and the merge's counts under the cards.
         property <length> ry: live && conflict-rel != "" && self.height >= 378px ? 18px : 0px;
         property <length> cy: ry + (live && conflict-counts != "" && self.height >= 328px + ry + 18px + 32px ? 18px : 0px);
-        // Design renders ring Skip; the live dialog follows the keyboard.
-        property <int> f: live ? dialog-focus : 1;
+        // Design renders ring Skip; the live dialog follows the keyboard,
+        // and so does the Tab frame (`dialog-tab`).
+        property <int> f: live || dialog-tab ? dialog-focus : 1;
         background: #000000.with-alpha(0.6);
-        TouchArea { }
+        TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down { root.pointer-used(); } } }
         Rectangle {
             // 480 wide, or 16 clear of each window edge; the two cards
             // share what is left, and the buttons stay right-aligned.
@@ -3526,7 +3656,7 @@ export component AppWindow inherits Window {
                 overflow: elide;
             }
             TouchArea { x: 12px; y: 240px + cy; width: min(248px, parent.width - 24px); height: 26px; clicked => { root.dialog-button(4); } }
-            if live: Rectangle {
+            if live || dialog-tab: Rectangle {
                 x: 16px;
                 y: 280px + cy;
                 width: 88px;
