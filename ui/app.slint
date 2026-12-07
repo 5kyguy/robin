@@ -1481,6 +1481,7 @@ export component AppWindow inherits Window {
     // or Space on a stop off the field press it, with what is typed.
     in property <int> unlock-focus: 0;
     callback unlock-step(bool);
+    callback unlock-arrow(bool);
     callback unlock-activate(bool, string);
     // A click went to the field, the eye or a button: the ring goes.
     callback unlock-pointer();
@@ -3355,6 +3356,12 @@ export component AppWindow inherits Window {
                     }
                     if e.text == Key.Escape {
                         root.unlock-cancel();
+                        return accept;
+                    }
+                    // On a button, ←/→ pick the other button; on the field
+                    // they stay the field's (its cursor).
+                    if root.unlock-focus != 0 && (e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+                        root.unlock-arrow(e.text == Key.RightArrow);
                         return accept;
                     }
                     // Off the field, the keys are the button's: Enter is
