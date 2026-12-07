@@ -2066,9 +2066,29 @@ impl Controller {
             this.focus = crate::focus::tab_step(&order, this.focus, forward);
             Action::Redraw
         };
+        // ←/→ walk the button row only: never onto a checkbox, and not at
+        // all while one has focus.
+        let arrow = |this: &mut Self, forward: bool| {
+            let at_checkbox = this
+                .dialog
+                .as_ref()
+                .is_some_and(|d| d.is_checkbox(this.focus));
+            if at_checkbox {
+                return Action::None;
+            }
+            let row: Vec<i32> = order
+                .iter()
+                .copied()
+                .filter(|&s| !this.dialog.as_ref().is_some_and(|d| d.is_checkbox(s)))
+                .collect();
+            this.focus = crate::focus::tab_step(&row, this.focus, forward);
+            Action::Redraw
+        };
         match text {
-            keys::TAB | keys::RIGHT if !shift => step(self, true),
-            keys::TAB | keys::BACKTAB | keys::LEFT => step(self, false),
+            keys::TAB if !shift => step(self, true),
+            keys::TAB | keys::BACKTAB => step(self, false),
+            keys::RIGHT => arrow(self, true),
+            keys::LEFT => arrow(self, false),
             keys::RETURN => {
                 let at = match &self.dialog {
                     Some(d) if d.is_checkbox(self.focus) || d.is_tip_row(self.focus) => {
@@ -3450,6 +3470,15 @@ impl Unlocking {
             vec![UNLOCK_FIELD, UNLOCK_EYE, UNLOCK_CANCEL, UNLOCK_SUBMIT]
         }
     }
+
+    /// ←/→: from one button to the other. Nothing on the field (its
+    /// cursor moves) or the eye, and nothing while a call is out.
+    fn arrow(&mut self, forward: bool) {
+        if matches!(self.focus, UNLOCK_CANCEL | UNLOCK_SUBMIT) && !self.busy {
+            self.focus =
+                crate::focus::tab_step(&[UNLOCK_CANCEL, UNLOCK_SUBMIT], self.focus, forward);
+        }
+    }
 }
 
 /// The buttons on a device toast, by drive id.
@@ -4813,6 +4842,20 @@ fn unlock_step(ui: &AppWindow, st: &Shared, forward: bool) {
             return;
         };
         u.focus = crate::focus::tab_step(&u.stops(), u.focus, forward);
+    }
+    redraw(ui, &st.borrow());
+}
+
+/// ←/→ with the keyboard on a button: the other button of the row. On
+/// the field they move its cursor and on the eye they do nothing.
+fn unlock_arrow(ui: &AppWindow, st: &Shared, forward: bool) {
+    {
+        let mut s = st.borrow_mut();
+        s.ctl.kbd = true;
+        let Some(u) = s.dev.unlock.as_mut() else {
+            return;
+        };
+        u.arrow(forward);
     }
     redraw(ui, &st.borrow());
 }
@@ -6186,6 +6229,12 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
     ui.on_unlock_step(move |forward| {
         if let Some(ui) = w2.upgrade() {
             unlock_step(&ui, &st2, forward);
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_unlock_arrow(move |forward| {
+        if let Some(ui) = w2.upgrade() {
+            unlock_arrow(&ui, &st2, forward);
         }
     });
     let (w2, st2) = (ui.as_weak(), state.clone());
@@ -11636,7 +11685,9 @@ mod tests {
                 ..
             })
         ));
-        c.key(keys::LEFT, false, false);
+        // ← does nothing on the checkbox; Shift+Tab wraps back to [Replace].
+        assert_eq!(c.key(keys::LEFT, false, false), Action::None);
+        c.key_at(keys::TAB, false, true, false, Instant::now());
         assert_eq!(
             c.key(keys::RETURN, false, false),
             Action::Answer(Some(ConflictChoice {
@@ -14191,6 +14242,63 @@ mod tests {
         press(&mut c, keys::TAB);
         assert_eq!(c.focus, 4, "Skip, Keep both, then back to the checkbox");
         let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn dialog_arrows_walk_the_button_row_and_never_reach_the_checkbox() {
+        let mut c = setup("arrows-conflict");
+        conflict(&mut c);
+        assert_eq!(c.focus, 1, "Skip is the default");
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            press(&mut c, keys::RIGHT);
+            seen.push(c.focus);
+        }
+        // [Keep both] → [Replace] → wraps past the checkbox to [Cancel].
+        assert_eq!(seen, [2, 3, 0, 1]);
+        for want in [0, 3, 2] {
+            press(&mut c, keys::LEFT);
+            assert_eq!(c.focus, want, "← wraps over the checkbox too");
+        }
+        // On the checkbox the arrows do nothing at all.
+        c.focus = 4;
+        assert_eq!(press(&mut c, keys::RIGHT), Action::None);
+        assert_eq!(press(&mut c, keys::LEFT), Action::None);
+        assert_eq!(c.focus, 4);
+        // Tab still leaves it.
+        press(&mut c, keys::TAB);
+        assert_eq!(c.focus, 0);
+        // The trash dialog's "don't ask" box is skipped the same way.
+        c.dialog = None;
+        c.open_dialog(Dialog::Trash(vec!["a".into()]));
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            press(&mut c, keys::RIGHT);
+            seen.push(c.focus);
+        }
+        assert!(!seen.contains(&2), "{seen:?}");
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn unlock_arrows_move_between_buttons_only() {
+        let mut u = Unlocking::default();
+        for focus in [UNLOCK_FIELD, UNLOCK_EYE] {
+            u.focus = focus;
+            u.arrow(true);
+            u.arrow(false);
+            assert_eq!(u.focus, focus, "the field keeps its cursor keys");
+        }
+        u.focus = UNLOCK_CANCEL;
+        u.arrow(true);
+        assert_eq!(u.focus, UNLOCK_SUBMIT);
+        u.arrow(true);
+        assert_eq!(u.focus, UNLOCK_CANCEL);
+        u.arrow(false);
+        assert_eq!(u.focus, UNLOCK_SUBMIT);
+        u.busy = true;
+        u.arrow(false);
+        assert_eq!(u.focus, UNLOCK_SUBMIT, "nothing while unlocking");
     }
 
     #[test]

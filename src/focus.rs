@@ -523,13 +523,12 @@ mod tests {
         }
         // 2 and 7 are separators, 5 is greyed out; the end wraps to 0.
         assert_eq!(seen, [0, 1, 3, 4, 6, 8, 0, 1]);
-        for want in [0, 8, 6, 4] {
+        // From 1: up to 0, then the wrap to the last line, then back
+        // over the separator at 7 and the greyed 5.
+        for want in [0, 8, 6, 4, 3, 1, 0] {
             press(&mut nav, MenuKey::Up, &root);
-            if want == 0 {
-                assert_eq!(nav.at(0), Some(0));
-            }
+            assert_eq!(nav.at(0), Some(want), "Up lands on {want}");
         }
-        assert_eq!(nav.at(0), Some(4), "Up wraps from the first to the last");
     }
 
     #[test]
