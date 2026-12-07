@@ -8696,8 +8696,9 @@ pub fn make_folder_failed_text(dir: &Path, e: &Error) -> String {
 
 /// Make a new file in `dir` under a free name and return it: "New file",
 /// "New file 2" and so on; "New file.md" for Markdown; a template's own
-/// name with " 2" before its extension when that is taken. A template is
-/// copied from `templates`, without following a link.
+/// name with " 2" before its extension when that is taken. If the create
+/// loses a race (EEXIST), the next free name is tried rather than failing.
+/// A template is copied from `templates`, without following a link.
 pub fn make_file(dir: &Path, kind: &NewFile, templates: Option<&Path>) -> Result<String> {
     let (stem, ext) = match kind {
         NewFile::Empty => ("New file".to_string(), String::new()),
@@ -8723,36 +8724,44 @@ pub fn make_file(dir: &Path, kind: &NewFile, templates: Option<&Path>) -> Result
         }
         _ => None,
     };
-    let name = (1..1000)
-        .map(|n| {
-            if n == 1 {
-                format!("{stem}{ext}")
-            } else {
-                format!("{stem} {n}{ext}")
-            }
-        })
-        .find(|n| dir.join(n).symlink_metadata().is_err())
-        .ok_or_else(|| Error::Message(format!("too many files named {stem}")))?;
     let fd = DirFd::open(dir)?;
-    let made = rustix::fs::openat(
-        fd.as_fd(),
-        name.as_str(),
-        rustix::fs::OFlags::WRONLY
-            | rustix::fs::OFlags::CREATE
-            | rustix::fs::OFlags::EXCL
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::from(0o666),
-    )
-    .map_err(|e| Error::io(dir.join(&name), std::io::Error::from(e)))?;
-    if let Some(mut from) = source {
-        let mut to = std::fs::File::from(made);
-        if let Err(e) = std::io::copy(&mut from, &mut to) {
-            drop(to);
-            let _ = rustix::fs::unlinkat(fd.as_fd(), name.as_str(), rustix::fs::AtFlags::empty());
-            return Err(Error::io(dir.join(&name), e));
+    // CREATE|EXCL, and if that name appears between the check and the
+    // create, try the next free one instead of failing the toast.
+    for n in 1..1000 {
+        let name = if n == 1 {
+            format!("{stem}{ext}")
+        } else {
+            format!("{stem} {n}{ext}")
+        };
+        match rustix::fs::openat(
+            fd.as_fd(),
+            name.as_str(),
+            rustix::fs::OFlags::WRONLY
+                | rustix::fs::OFlags::CREATE
+                | rustix::fs::OFlags::EXCL
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::from(0o666),
+        ) {
+            Ok(made) => {
+                if let Some(mut from) = source {
+                    let mut to = std::fs::File::from(made);
+                    if let Err(e) = std::io::copy(&mut from, &mut to) {
+                        drop(to);
+                        let _ = rustix::fs::unlinkat(
+                            fd.as_fd(),
+                            name.as_str(),
+                            rustix::fs::AtFlags::empty(),
+                        );
+                        return Err(Error::io(dir.join(&name), e));
+                    }
+                }
+                return Ok(name);
+            }
+            Err(e) if e == rustix::io::Errno::EXIST => continue,
+            Err(e) => return Err(Error::io(dir.join(&name), std::io::Error::from(e))),
         }
     }
-    Ok(name)
+    Err(Error::Message(format!("too many files named {stem}")))
 }
 
 /// The danger toast for a New file that failed.
@@ -14605,5 +14614,30 @@ mod tests {
         assert!(flag.load(std::sync::atomic::Ordering::Relaxed));
         assert!(!c.props_dir);
         let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn make_file_retries_when_create_loses_the_name() {
+        let root =
+            std::env::temp_dir().join(format!("robin-make-file-race-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("New file"), b"taken").unwrap();
+        fs::write(root.join("New file.md"), b"taken").unwrap();
+        assert_eq!(
+            make_file(&root, &NewFile::Empty, None).unwrap(),
+            "New file 2"
+        );
+        assert_eq!(fs::read(root.join("New file")).unwrap(), b"taken");
+        assert_eq!(
+            make_file(&root, &NewFile::Markdown, None).unwrap(),
+            "New file 2.md"
+        );
+        assert_eq!(fs::read(root.join("New file.md")).unwrap(), b"taken");
+        assert_eq!(
+            make_file(&root, &NewFile::Empty, None).unwrap(),
+            "New file 3"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

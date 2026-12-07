@@ -100,6 +100,8 @@ pub fn known(view: &str) -> bool {
             | "menu-background"
             | "menu-background-sort"
             | "menu-background-readonly"
+            | "menu-background-new-file"
+            | "menu-background-paste-reason"
             | "dialog-tab-unlock"
             | "dialog-tab-conflict"
             | "rename-inline"
@@ -1418,7 +1420,9 @@ fn file_menu_scene(ui: &AppWindow, view: &str, size: (u32, u32)) {
             r.hovered = false;
         }
         ui.set_files(ModelRc::new(Rc::new(VecModel::from(rows))));
-        if names.len() > 1 {
+        if names.is_empty() {
+            ui.set_status_left("15 items · 1 hidden".into());
+        } else if names.len() > 1 {
             ui.set_status_left(format!("15 items · 1 hidden · {} selected", names.len()).into());
         }
     };
@@ -1490,6 +1494,38 @@ fn file_menu_scene(ui: &AppWindow, view: &str, size: (u32, u32)) {
                 ..crate::menus::BgCtx::default()
             };
             bg_menu(ui, ctx, (520.0, 330.0), &[], Some("New folder"));
+        }
+        // New file › From template › open to the third level, first
+        // template focused.
+        "menu-background-new-file" => {
+            select(&[]);
+            let ctx = crate::menus::BgCtx {
+                templates: ["Invoice.md", "Letter.md", "Notes.txt"]
+                    .into_iter()
+                    .map(std::ffi::OsString::from)
+                    .collect(),
+                ..crate::menus::BgCtx::default()
+            };
+            let bg = crate::menus::background_menu_for(&ctx, false);
+            let new_file = bg
+                .iter()
+                .position(|n| n.item.label == "New file")
+                .unwrap_or(1);
+            let from = bg
+                .get(new_file)
+                .and_then(|n| n.kids.iter().position(|k| k.item.label == "From template"))
+                .unwrap_or(2);
+            bg_menu(ui, ctx, (280.0, 150.0), &[new_file, from, 0], None);
+        }
+        // Nothing to paste: Paste is greyed, its reason pinned as a
+        // hover would show it.
+        "menu-background-paste-reason" => {
+            select(&[]);
+            let ctx = crate::menus::BgCtx {
+                can_paste: false,
+                ..crate::menus::BgCtx::default()
+            };
+            bg_menu(ui, ctx, (520.0, 330.0), &[], Some("Paste"));
         }
         "menu-file-greyed" => {
             select(&[photo, "dune-sunset-0413.jpg"]);

@@ -173,6 +173,8 @@ pub fn scripted(view: &str) -> bool {
             | "menu-background"
             | "menu-background-sort"
             | "menu-background-readonly"
+            | "menu-background-new-file"
+            | "menu-background-paste-reason"
     )
 }
 
@@ -958,8 +960,14 @@ fn device_scene(
         Ok(())
     };
     if matches!(view, "devices-menu-read-only" | "menu-background-readonly") {
-        std::fs::write(stick.join("trip-notes.txt"), b"notes\n")
-            .map_err(|e| Error::Message(e.to_string()))?;
+        let notes = stick.join("trip-notes.txt");
+        std::fs::write(&notes, b"notes\n").map_err(|e| Error::io(&notes, e))?;
+        // Same instant as the rest of the fixture: 2026-10-31 15:30 in
+        // +05:30, so the Modified column does not change from day to day.
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(FIXTURE_MTIME as u64);
+        std::fs::File::open(&notes)
+            .and_then(|f| f.set_modified(when))
+            .map_err(|e| Error::io(&notes, e))?;
     }
     mount(ui)?;
     let back_home = |ui: &AppWindow| {
@@ -1550,9 +1558,11 @@ fn paint_in(
                 | "menu-submenu-keyboard"
                 | "menu-background"
                 | "menu-background-sort"
+                | "menu-background-new-file"
+                | "menu-background-paste-reason"
         ) =>
         {
-            menu_keys_scene(&ui, v, size)?
+            menu_keys_scene(&ui, v, size, home)?
         }
         v if v.starts_with("phones-") => phone_scene(&ui, v, root, home, &fake)?,
         _ => {}
@@ -2252,7 +2262,7 @@ fn right_click(ui: &AppWindow, x: f32, y: f32) {
 
 /// The menu keyboard frames: real keys through the window, the way a
 /// keyboard user opens a menu and moves in it.
-fn menu_keys_scene(ui: &AppWindow, view: &str, size: (u32, u32)) -> Result<()> {
+fn menu_keys_scene(ui: &AppWindow, view: &str, size: (u32, u32), home: &Path) -> Result<()> {
     size_window(ui, size)?;
     app::pin_terminal(Some(vec!["xdg-terminal-exec".into()]));
     let key = |text: &str| ui.invoke_key(text.into(), false, false, false);
@@ -2310,6 +2320,64 @@ fn menu_keys_scene(ui: &AppWindow, view: &str, size: (u32, u32)) -> Result<()> {
             if ui.get_menu_sub_line() != menu_line(ui, "Sort by")? || ui.get_menu_sub_focus() != 0 {
                 return Err(Error::Message("the submenu didn't open on Name".into()));
             }
+        }
+        // New file › From template › open to the third level. The Menu
+        // key puts the cascade 8px in from the list's corner, where all
+        // three panels fit.
+        "menu-background-new-file" => {
+            use slint::Model;
+            let dir = home.join("Templates");
+            std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+            for name in ["Invoice.md", "Letter.md", "Notes.txt"] {
+                let at = dir.join(name);
+                std::fs::write(&at, b"").map_err(|e| Error::io(&at, e))?;
+            }
+            key(app::keys::MENU);
+            if ui.get_overlay() != "menu-file" {
+                return Err(Error::Message("the background menu didn't open".into()));
+            }
+            key(down);
+            if ui.get_menu_focus() != menu_line(ui, "New file")? {
+                return Err(Error::Message("New file isn't focused".into()));
+            }
+            let right = "\u{F703}";
+            key(right);
+            // Empty file, Text .md, From template.
+            key(down);
+            key(down);
+            if ui.get_menu_sub_line() != menu_line(ui, "New file")?
+                || ui
+                    .get_menu_sub_items()
+                    .row_data(ui.get_menu_sub_focus() as usize)
+                    .is_none_or(|it| it.label != "From template")
+            {
+                return Err(Error::Message("From template isn't focused".into()));
+            }
+            key(right);
+            if ui.get_menu_sub2_line() < 0 || ui.get_menu_sub2_focus() != 0 {
+                return Err(Error::Message(
+                    "the template menu didn't open on the first file".into(),
+                ));
+            }
+            let first = ui
+                .get_menu_sub2_items()
+                .row_data(0)
+                .ok_or_else(|| Error::Message("no templates in the third level".into()))?;
+            if first.label != "Invoice.md" {
+                return Err(Error::Message(format!(
+                    "first template is {}, want Invoice.md",
+                    first.label
+                )));
+            }
+        }
+        // Nothing to paste: Paste is greyed, its reason pinned as a
+        // hover would show it.
+        "menu-background-paste-reason" => {
+            right_click(ui, 520.0, 330.0);
+            if ui.get_overlay() != "menu-file" {
+                return Err(Error::Message("the background menu didn't open".into()));
+            }
+            ui.set_menu_tip_line(menu_line(ui, "Paste")?);
         }
         _ => unreachable!("menu_keys_scene: {view}"),
     }
