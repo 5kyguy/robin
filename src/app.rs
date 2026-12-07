@@ -13868,7 +13868,7 @@ mod tests {
             )),
             "no silent fallback to xdg-open"
         );
-        c.env.apps.terminal = Some("kitty".into());
+        c.env.apps.terminal = Some(vec!["kitty".into()]);
         assert_eq!(
             c.open_item(&pdf),
             Action::Launch(vec![

@@ -1,4 +1,5 @@
-//! Finding the terminal "Open terminal here" starts.
+//! Finding the terminal "Open terminal here" starts, and the one Open
+//! with wraps around a `Terminal=true` app.
 //!
 //! One lookup for every caller: `$TERMINAL` first, then
 //! `xdg-terminal-exec`. The answer is an argv, never a shell line, and

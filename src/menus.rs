@@ -316,6 +316,7 @@ impl BgNode {
 
 pub const NO_TERMINAL: &str = "No terminal found";
 const TRASH_NO_ADD: &str = "Can't add items to the Trash";
+const TRASH_UNAVAILABLE: &str = "Not available in the Trash";
 const NO_TEMPLATES: &str = "No templates in ~/Templates";
 /// The check mark in a line's glyph slot: the current choice (nf-md-check,
 /// U+F012C).
@@ -411,13 +412,19 @@ pub fn background_menu_for(ctx: &BgCtx, compact: bool) -> Vec<BgNode> {
         ),
         BgNode::rule(),
         BgNode::leaf(item("󰆍", "Open terminal here", ""), BgAct::OpenTerminal).off(
-            if ctx.terminal {
+            if ctx.in_trash {
+                Some(TRASH_UNAVAILABLE)
+            } else if ctx.terminal {
                 None
             } else {
                 Some(NO_TERMINAL)
             },
         ),
-        BgNode::leaf(item("󰌷", "Copy path", ""), BgAct::CopyPath),
+        BgNode::leaf(item("󰌷", "Copy path", ""), BgAct::CopyPath).off(if ctx.in_trash {
+            Some(TRASH_UNAVAILABLE)
+        } else {
+            None
+        }),
         BgNode::leaf(item("󰋽", "Properties", ""), BgAct::Properties),
     ];
     stack_nodes(&mut nodes, compact);
@@ -853,6 +860,27 @@ mod tests {
         for label in ["New folder", "New file", "Paste"] {
             assert_eq!(at(&m, label).item.tip, "Can't add items to the Trash");
         }
+    }
+
+    #[test]
+    fn in_the_trash_open_terminal_and_copy_path_are_not_available() {
+        let m = bg(&BgCtx {
+            in_trash: true,
+            terminal: true,
+            ..BgCtx::default()
+        });
+        for label in ["Open terminal here", "Copy path"] {
+            let n = at(&m, label);
+            assert!(n.item.off, "{label}");
+            assert_eq!(n.item.tip, "Not available in the Trash");
+        }
+        assert_eq!(
+            at(&m, "New folder").item.tip,
+            "Can't add items to the Trash",
+            "New still uses the add-items reason"
+        );
+        assert!(!at(&m, "Properties").item.off);
+        assert!(!at(&m, "Select all").item.off);
     }
 
     #[test]
