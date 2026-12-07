@@ -826,16 +826,18 @@ impl Controller {
     }
 
     /// The chrome's idle timer ran out: hide it again if still zoomed,
-    /// or while a video plays.
+    /// or while a video plays. Audio keeps it up, even with cover art.
     pub fn viewer_idle(&mut self) -> Action {
         let (image, view) = self.view_geom.get();
-        let playing = self.playing().is_some()
-            && self
+        let playing_video =
+            self.playing().as_ref().is_some_and(|path| {
+                crate::viewer::media(path) == Some(crate::viewer::Media::Video)
+            }) && self
                 .transport
                 .as_ref()
                 .is_some_and(|t| !t.paused && !t.failed && t.video != (0, 0));
         match self.viewer.as_mut() {
-            Some(v) if !v.chrome_hidden && (playing || v.zoomed(image, view)) => {
+            Some(v) if !v.chrome_hidden && (playing_video || v.zoomed(image, view)) => {
                 v.chrome_hidden = true;
                 Action::Redraw
             }
@@ -10213,6 +10215,23 @@ mod tests {
             ..playing
         });
         assert_eq!(c.viewer_idle(), Action::None, "nothing to look at");
+    }
+
+    #[test]
+    fn audio_with_cover_art_keeps_the_chrome_up() {
+        let mut c = setup("viewer-idle-audio-cover");
+        fs::write(c.dir.join("song.flac"), b"a").unwrap();
+        c.reload().unwrap();
+        c.open_viewer(&"song.flac".into());
+        // Cover art reports a picture size, the same way a video does.
+        c.transport = Some(crate::player::Transport {
+            video: (640, 360),
+            picture: true,
+            dur: 10.0,
+            ..Default::default()
+        });
+        assert_eq!(c.viewer_idle(), Action::None, "cover art is not a video");
+        assert!(!c.viewer.as_ref().unwrap().chrome_hidden);
     }
 
     #[test]
