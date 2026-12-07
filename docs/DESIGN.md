@@ -300,10 +300,9 @@ Pasting or dropping a folder onto a folder of the same name offers to merge it i
 - **Full-bleed.** The viewer takes over the window. The canvas is `#000` blended 70% toward `bg` (i.e. bg at 30% over black). The image is fit-to-window with a 0 margin.
 - **Floating chrome** (all `panel_float`, 1px `hairline`, radius `r-lg`, with 16 from the edges):
   - Top bar: 40 tall. Back `󰁍`, filename `t-title`, a counter `12 / 248` in `t-small` `muted` (Viewer counterText), and on the right info `󰋽`, slideshow `󰐊`, overflow.
-  - Bottom toolbar: 46 tall, centred. Prev, next, zoom −/fit/1:1/+, rotate, favourite, delete, and open-with.
+  - Bottom toolbar: 46 tall, centred. Prev, zoom −/fit/1:1/+, rotate, next.
   - Filmstrip: tiles 72×48, gap 4, padding 6, radius 3. Non-current tiles are at 62% opacity and the current tile gets a 2px `accent` ring. It sits 16 above the toolbar and auto-centres on the current item (ViewerFilmstrip `preferredHighlight`). `F` toggles it.
-  - **Auto-hide:** chrome fades out after 2500ms of no pointer movement (220ms out-quad, Viewer.qml line 1567) and returns on any move or key. The cursor hides with it.
-  - Chrome stays up when a video is paused or for audio; while a video plays it hides like a zoomed image.
+  - **Auto-hide:** chrome fades out after 2500ms of no pointer movement (220ms out-quad, Viewer.qml line 1567) only while zoomed or while a video plays, and returns on any move or key. The cursor hides with it.
 - **Zoom and pan:**
   - Wheel or `+`/`-` zoom by ×1.25 around the cursor, between fit and 16×. `0` fits and `1` shows 100%.
   - Double-click toggles fit and 100% at the point clicked. Each zoom step animates with the spring.
@@ -311,7 +310,7 @@ Pasting or dropping a folder onto a folder of the same name offers to merge it i
   - A zoom HUD chip "200%" (`t-small`, `panel_float`, radius r-xs) appears top-right for 800ms.
   - At ≥200% a 120×80 minimap appears bottom-right with the viewport rectangle drawn as a 1px `accent` stroke.
 - **Video:** libmpv renders into a Slint texture. The transport (ViewerTransport) replaces the toolbar:
-  - Height 46, panel width = window − 120.
+  - Height 46, panel width = window − 120, or window − 32 below 600.
   - Contents: play `󰐊`/`󰏤`, time `t-small` `01:12 / 04:30`, a scrub track (3px, or 5px when lifted on hover over 100ms, track `text@20%`, played `accent`, 12px knob in `text` with a 2px `accent` ring), a hover time tooltip, volume `󰕾` with a slider popover, speed chip `1.0×`, loop, subtitles `󰨖`, and fullscreen.
   - Space toggles play. Resume prompt: if the saved position is between 5s and duration − 3s, show a toast "Resume at 02:14?" (Viewer.qml line 1305 logic).
 - **Audio:** an audio file plays in the viewer with the same transport. In place of a picture it shows the music glyph `󰎆` with the file name under it.
