@@ -111,6 +111,12 @@ pub fn scripted(view: &str) -> bool {
             | "context-menu-edge"
             | "context-menu-multi"
             | "devices-menu-read-only"
+            | "open-with"
+            | "open-with-search"
+            | "open-with-empty"
+            | "open-with-always"
+            | "open-with-480"
+            | "open-with-opened"
             | "rename-editing"
             | "rename-clash"
             | "rename-invalid"
@@ -1229,6 +1235,9 @@ fn paint_in(
 ) -> Result<()> {
     let root = home;
     let home = &crate::fixture::home(root);
+    if view.starts_with("open-with") {
+        crate::fixture::seed_apps(home)?;
+    }
     let start = match view {
         "start-denied" => home.join("secret"),
         "view-video" | "view-scrub" | "view-resume" => home.join("Videos"),
@@ -1516,6 +1525,7 @@ fn paint_in(
         {
             file_scene(&ui, v, size, home)?
         }
+        v if v.starts_with("open-with") => open_with_scene(&ui, v, home)?,
         v if v.starts_with("merge-") || v == "dialog-tab-conflict" => {
             merge_scene(&ui, v, root, home)?
         }
@@ -2194,6 +2204,131 @@ pub fn snapshot(ui: &AppWindow, size: (u32, u32), out: &Path) -> Result<()> {
         image::ExtendedColorType::Rgba8,
     )
     .map_err(|e| Error::Message(format!("write {}: {e}", out.display())))?;
+    Ok(())
+}
+
+/// Open with… on a photo: the right-click menu's line, then what a
+/// person does in the dialog, checking what it shows as it goes.
+fn open_with_scene(ui: &AppWindow, view: &str, home: &Path) -> Result<()> {
+    let photo = "dune-sunset-0412.jpg";
+    let bad = |what: &str, got: String| Err(Error::Message(format!("{view}: {what}: {got}")));
+    let i = row_index(ui, photo)?;
+    ui.invoke_row_menu(i, 330.0, 150.0);
+    ui.invoke_file_menu_pick(menu_line(ui, "Open with…")?);
+    app::land_reads();
+    if ui.get_overlay() != "open-with-live" {
+        return bad("overlay", ui.get_overlay().to_string());
+    }
+    let Some(p) = app::open_with_probe() else {
+        return bad("no dialog", String::new());
+    };
+    let all = [
+        "# RECOMMENDED",
+        "Image Viewer",
+        "GIMP",
+        "Inkscape",
+        "Krita",
+        "# OTHER APPS",
+        "Archive Manager",
+        "Calculator",
+        "Files",
+        "Media Player",
+        "Text Editor",
+        "Web Browser",
+        "Writer",
+        "Zathura",
+    ];
+    if p.title != format!("Open \"{photo}\" with") || p.lines != all {
+        return bad("list", format!("{:?} {:?}", p.title, p.lines));
+    }
+    if p.default.as_deref() != Some("Image Viewer") || p.picked.is_some() || ui.get_ow_can_open() {
+        return bad("start", format!("{p:?}"));
+    }
+    if p.always_label != "Always use for every JPEG image" {
+        return bad("label", p.always_label);
+    }
+    // Enter with nothing picked does nothing.
+    app::open_with_confirm();
+    if app::open_with_probe().is_none() || !app::launched().is_empty() {
+        return bad("Enter opened nothing-picked", String::new());
+    }
+    let picked = |want: &str| -> Result<()> {
+        let got = app::open_with_probe().and_then(|p| p.picked);
+        if got.as_deref() == Some(want) {
+            Ok(())
+        } else {
+            bad("picked", format!("{got:?}, want {want}"))
+        }
+    };
+    match view {
+        "open-with-search" => {
+            app::open_with_type("edit");
+            let p = app::open_with_probe().unwrap();
+            if p.lines
+                != [
+                    "# RECOMMENDED",
+                    "GIMP",
+                    "Inkscape",
+                    "# OTHER APPS",
+                    "Text Editor",
+                ]
+            {
+                return bad("search", format!("{:?}", p.lines));
+            }
+            // Typing already highlights the top match.
+            picked("GIMP")?;
+        }
+        "open-with-empty" => {
+            app::open_with_type("gimpp");
+            let p = app::open_with_probe().unwrap();
+            if !p.lines.is_empty() || p.empty != "No apps match \"gimpp\"" || ui.get_ow_can_open() {
+                return bad("empty", format!("{p:?}"));
+            }
+            app::open_with_confirm();
+            if app::open_with_probe().is_none() {
+                return bad("closed on nothing", String::new());
+            }
+        }
+        "open-with-always" | "open-with-opened" => {
+            app::open_with_step(1);
+            picked("Image Viewer")?;
+            app::open_with_step(1);
+            picked("GIMP")?;
+            app::open_with_always();
+            if !ui.get_ow_always() {
+                return bad("always", "not ticked".into());
+            }
+            if view == "open-with-opened" {
+                app::open_with_confirm();
+                if app::open_with_probe().is_some() || !ui.get_overlay().is_empty() {
+                    return bad("still open", ui.get_overlay().to_string());
+                }
+                let want = vec![
+                    std::ffi::OsString::from("gimp"),
+                    home.join("Pictures").join(photo).into(),
+                ];
+                if app::launched() != [want] {
+                    return bad("launched", format!("{:?}", app::launched()));
+                }
+                let saved = std::fs::read_to_string(home.join(".config/robin/default-apps"))
+                    .unwrap_or_default();
+                if !saved.contains("image/jpeg = gimp.desktop") {
+                    return bad("Robin's default", saved);
+                }
+                // The desktop's own file is as the fixture wrote it.
+                let sys =
+                    std::fs::read_to_string(home.join(".config/mimeapps.list")).unwrap_or_default();
+                if sys != "[Default Applications]\nimage/jpeg=image-viewer.desktop;\n" {
+                    return bad("mimeapps.list changed", sys);
+                }
+            }
+        }
+        _ => {
+            app::open_with_step(1);
+            app::open_with_step(1);
+            picked("GIMP")?;
+        }
+    }
     Ok(())
 }
 

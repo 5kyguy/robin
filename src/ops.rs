@@ -643,6 +643,10 @@ pub struct Env {
     pub config_home: Option<PathBuf>,
     /// `$XDG_CACHE_HOME` when set to an absolute path; see [`Env::cache_dir`].
     pub cache_home: Option<PathBuf>,
+    /// Where installed apps, mime tables and Robin's default apps are
+    /// read from. Empty (no apps at all) unless the system or a seeded
+    /// home fills it in, so a test never sees the host's apps.
+    pub apps: crate::apps::AppDirs,
 }
 
 impl Env {
@@ -662,6 +666,7 @@ impl Env {
         env.cache_home = std::env::var_os("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute());
+        env.apps = crate::apps::AppDirs::from_system();
         env
     }
 
@@ -684,6 +689,7 @@ impl Env {
             home,
             config_home: None,
             cache_home: None,
+            apps: crate::apps::AppDirs::default(),
         }
     }
 }
@@ -703,6 +709,7 @@ impl Env {
             home_trash: home.join(".local/share/Trash"),
             config_home: None,
             cache_home: None,
+            apps: crate::apps::AppDirs::under(home),
         }
     }
 }
@@ -1187,6 +1194,7 @@ pub(crate) fn undo(items: &[Trashed]) -> (usize, Vec<String>) {
         home_trash: PathBuf::from("/nonexistent"),
         config_home: None,
         cache_home: None,
+        apps: Default::default(),
     };
     let out = run(
         &Job::restore(items.to_vec()),
@@ -1348,6 +1356,7 @@ mod tests {
             home_trash: root.join("trash"),
             config_home: None,
             cache_home: None,
+            apps: Default::default(),
         }
     }
 
