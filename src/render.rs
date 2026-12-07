@@ -2453,7 +2453,7 @@ fn folder_size_scene(ui: &AppWindow, view: &str, home: &Path) -> Result<()> {
         // Show the tooltip so the frame documents the path list.
         let facts = ui.get_props_facts();
         let tip_at = (0..facts.row_count())
-            .find(|&i| facts.row_data(i).is_some_and(|f| f.muted))
+            .find(|&i| facts.row_data(i).is_some_and(|f| f.dim))
             .map_or(-1, |i| i as i32);
         ui.set_props_tip_line(tip_at);
     }

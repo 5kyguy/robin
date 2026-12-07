@@ -239,11 +239,11 @@ All empty and error states are centred in the content area: glyph 64 `muted@60%`
 
 ### Properties (file menu)
 - A dialog `min(440, window − 32)` wide, in the shared dialog style: the item's glyph and name as the title, then 22px fact rows with a 96-wide `muted` key and a `text` value, and one [Close] (primary, focused). Enter and Esc close it.
-- One file: Kind, Size ("6.2 MB (6 204 811 bytes)"), Location (`~`-shortened), Modified (absolute date and time), Permissions (`-rw-r--r--`).
-- One folder: the count starts on a worker when Properties opens and stops within 100ms when it closes, with nothing cached. While it counts, Size reads "1.2 GB · 3 412 items" with a `muted` "Counting…" after it, updated every 250ms. There's no spinner, and [Close] works throughout. When done, Size reads "4.8 GB (4 812 345 678 bytes)" and a Contents row says "10 211 files, 2 197 folders".
+- One file: Kind, Size ("6.2 MB (6 204 811 bytes)", or just "140 B" when the human size is already in bytes), Location (`~`-shortened), Modified (absolute date and time), Permissions (`-rw-r--r--`). The bracketed byte count starts from 1 KB up.
+- One folder: the count starts on a worker when Properties opens and stops within 100ms when it closes, with nothing cached. While it counts, Size reads "1.2 GB · 3 412 items" with a `muted` "Counting…" after it, updated every 250ms. There's no spinner, and [Close] works throughout. When done, Size reads "4.8 GB (4 812 345 678 bytes)" and a Contents row says "10 211 files, 2 197 folders". A zero count is left out, the same as the folder-merge toasts, so "2 files" not "2 files, 0 folders"; when both are zero, Contents reads "Empty".
 - The count doesn't follow symlinks and doesn't cross into other filesystems, so a mount point counts as one item and isn't entered. Hard links count once. Sizes are apparent sizes.
-- Unreadable folders: the count keeps going, Size reads "At least 4.8 GB", and a `muted` row reads "3 folders couldn't be read". Its tooltip lists up to 5 paths and then "+N more". Files that vanish mid-count are skipped silently.
-- Several: "N items" as the title, Kind as counts ("3 files, 1 folder"), Size and Contents as above (folders count too), Location, the newest Modified, and Permissions or "Mixed".
+- Unreadable folders: the count keeps going, Size reads "At least 4.8 GB", and a `muted` line in the value column under Contents, with no key, reads "3 folders couldn't be read". Its tooltip opens on hover and when the row has keyboard focus, and lists up to 10 paths and then "and N more". Files that vanish mid-count are skipped silently.
+- Several: "N items" as the title, with the folder glyph when every selected item is a folder and the file glyph for mixed selections. Kind as counts ("3 files, 1 folder"), Size and Contents as above (folders count too), Location, the newest Modified, and Permissions or "Mixed".
 
 ### New folder and file
 - `Ctrl+Shift+N` inserts a new row at the sort position with the name "New folder" selected inline, the same as rename.

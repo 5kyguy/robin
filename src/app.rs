@@ -105,7 +105,7 @@ pub fn fact_row(key: &str, value: &str) -> crate::Fact {
         key: key.into(),
         value: value.into(),
         suffix: slint::SharedString::new(),
-        muted: false,
+        dim: false,
         tip: slint::SharedString::new(),
     }
 }
@@ -115,7 +115,7 @@ fn prop_to_fact(f: &PropFact) -> crate::Fact {
         key: f.key.as_str().into(),
         value: f.value.as_str().into(),
         suffix: f.suffix.as_str().into(),
-        muted: f.muted,
+        dim: f.muted,
         tip: f.tip.as_str().into(),
     }
 }
@@ -155,8 +155,14 @@ impl Dialog {
             }
             Dialog::Refused {
                 can_copy: false, ..
+            } => vec![0],
+            Dialog::Properties(p) => {
+                if p.facts.iter().any(|f| !f.tip.is_empty()) {
+                    vec![1, 0]
+                } else {
+                    vec![0]
+                }
             }
-            | Dialog::Properties(_) => vec![0],
             _ => vec![0, 1],
         }
     }
@@ -168,6 +174,12 @@ impl Dialog {
             (self, at),
             (Dialog::Trash(_), 2) | (Dialog::Conflict { .. }, 4)
         )
+    }
+
+    /// The unreadable-folders row: Tab can land here so its tooltip opens,
+    /// but it isn't a button.
+    fn is_tip_row(&self, at: i32) -> bool {
+        matches!((self, at), (Dialog::Properties(_), 1))
     }
 
     /// The button Enter presses when the dialog opens. Delete starts on
@@ -2056,11 +2068,14 @@ impl Controller {
             keys::TAB | keys::BACKTAB | keys::LEFT => step(self, false),
             keys::RETURN => {
                 let at = match &self.dialog {
-                    Some(d) if d.is_checkbox(self.focus) => d.default_focus(),
+                    Some(d) if d.is_checkbox(self.focus) || d.is_tip_row(self.focus) => {
+                        d.default_focus()
+                    }
                     _ => self.focus,
                 };
                 self.button(at)
             }
+            " " if matches!(&self.dialog, Some(d) if d.is_tip_row(self.focus)) => Action::Redraw,
             " " => self.button(self.focus),
             keys::ESCAPE => self.button(0),
             _ if matches!(self.dialog, Some(Dialog::Conflict { .. })) => {
@@ -3036,7 +3051,11 @@ impl Controller {
         ]);
         Props {
             title: ops::count(entries.len()),
-            glyph: "󰈔".into(),
+            glyph: if folders == entries.len() {
+                "󰉋".into()
+            } else {
+                "󰈔".into()
+            },
             facts,
         }
     }
@@ -3125,11 +3144,7 @@ impl Controller {
     fn push_size_facts(&self, facts: &mut Vec<PropFact>, entries: &[&crate::model::Entry]) {
         if !Self::needs_folder_size(entries) {
             let bytes: u64 = entries.iter().map(|e| e.len).sum();
-            let value = if entries.len() == 1 {
-                format!("{} ({} bytes)", human(bytes), group(bytes as usize))
-            } else {
-                human(bytes)
-            };
+            let value = crate::foldersize::size_with_bytes(bytes);
             facts.push(PropFact::new("Size", value));
             return;
         }
@@ -6687,19 +6702,19 @@ fn start_folder_size(ui: &AppWindow, st: &Shared) {
         let mut last = std::time::Instant::now()
             .checked_sub(std::time::Duration::from_millis(250))
             .unwrap_or_else(std::time::Instant::now);
-        let mut send = |progress: crate::foldersize::Progress, force: bool| {
-            if !force && last.elapsed() < std::time::Duration::from_millis(250) {
+        let progress = crate::foldersize::count(&roots, &cancel, |p| {
+            if last.elapsed() < std::time::Duration::from_millis(250) {
                 return;
             }
             last = std::time::Instant::now();
+            let progress = p.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 with_state(|ui, st| land_folder_size(&ui, st, gen, progress));
             });
-        };
-        let progress = crate::foldersize::count(&roots, &cancel, |p| {
-            send(p.clone(), false);
         });
-        send(progress, true);
+        let _ = slint::invoke_from_event_loop(move || {
+            with_state(|ui, st| land_folder_size(&ui, st, gen, progress));
+        });
     });
 }
 
@@ -8596,6 +8611,13 @@ fn redraw(ui: &AppWindow, s: &State) {
                     ui.set_props_glyph(p.glyph.as_str().into());
                     let facts: Vec<crate::Fact> = p.facts.iter().map(prop_to_fact).collect();
                     ui.set_props_facts(ModelRc::new(Rc::new(VecModel::from(facts))));
+                    ui.set_props_focus_tip(
+                        p.facts
+                            .iter()
+                            .position(|f| !f.tip.is_empty())
+                            .map(|i| i as i32)
+                            .unwrap_or(-1),
+                    );
                 }
             }
         }
@@ -13423,9 +13445,14 @@ mod tests {
             ["Kind", "Size", "Location", "Modified", "Permissions"]
         );
         assert_eq!(p.facts[0].value, "JPEG image");
-        assert_eq!(p.facts[1].value, "1 B (1 bytes)");
+        assert_eq!(p.facts[1].value, "1 B");
         assert_eq!(p.facts[2].value, "~/Pictures");
         assert!(p.facts[4].value.starts_with("-rw"));
+        assert_eq!(
+            Dialog::Properties(p.clone()).tab_order(),
+            vec![0],
+            "a file with no tip row only has Close"
+        );
         c.listing.toggle("raw-exports".into());
         c.begin_folder_size();
         c.open_dialog(Dialog::Properties(c.properties()));
@@ -13440,10 +13467,11 @@ mod tests {
         );
         c.run_folder_size_now();
         let p = c.properties();
-        assert_eq!(p.facts[1].value, "1 B (1 bytes)");
+        assert_eq!(p.facts[1].value, "1 B");
         assert_eq!(p.facts[1].suffix, "");
         assert_eq!(p.facts[2].key, "Contents");
-        assert_eq!(p.facts[2].value, "1 file, 0 folders");
+        assert_eq!(p.facts[2].value, "1 file");
+        assert_eq!(p.glyph, "󰈔");
         assert!(
             p.facts
                 .iter()
@@ -13458,6 +13486,69 @@ mod tests {
         assert!(c.folder_size.is_none());
         assert!(c.dialog.is_none());
         let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn properties_uses_the_folder_glyph_when_every_item_is_a_folder() {
+        let mut c = setup("props-glyph");
+        fs::create_dir(c.dir.join("also")).unwrap();
+        c.reload().unwrap();
+        select(&mut c, "raw-exports");
+        c.listing.toggle("also".into());
+        let p = c.properties();
+        assert_eq!(p.title, "2 items");
+        assert_eq!(p.glyph, "󰉋");
+        select(&mut c, "a.jpg");
+        c.listing.toggle("raw-exports".into());
+        let p = c.properties();
+        assert_eq!(p.glyph, "󰈔", "mixed selections keep the file glyph");
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn a_properties_unread_tip_opens_when_the_row_has_keyboard_focus() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut c = setup("props-tip-focus");
+        let secret = c.dir.join("raw-exports").join("secret");
+        fs::create_dir(&secret).unwrap();
+        let mut perm = fs::metadata(&secret).unwrap().permissions();
+        perm.set_mode(0o000);
+        fs::set_permissions(&secret, perm.clone()).unwrap();
+        select(&mut c, "raw-exports");
+        c.begin_folder_size();
+        c.open_dialog(Dialog::Properties(c.properties()));
+        c.run_folder_size_now();
+        let order = c
+            .dialog
+            .as_ref()
+            .expect("properties stays open")
+            .tab_order();
+        assert_eq!(order, vec![1, 0], "the tip row comes before Close");
+        assert!(
+            matches!(&c.dialog, Some(Dialog::Properties(p)) if p.facts.iter().any(|f| !f.tip.is_empty())),
+            "the walk should have left an unreadable row"
+        );
+        assert_eq!(c.focus, 0);
+        c.kbd = false;
+        assert_eq!(c.key_mods(keys::TAB, false, false, false), Action::Redraw);
+        assert!(c.kbd, "Tab is keyboard use, so the ring can show");
+        assert_eq!(c.focus, 1);
+        assert_eq!(c.key_mods(" ", false, false, false), Action::Redraw);
+        assert!(
+            matches!(c.dialog, Some(Dialog::Properties(_))),
+            "Space on the tip row must not close Properties"
+        );
+        assert_eq!(c.focus, 1);
+        assert_eq!(
+            c.key_mods(keys::RETURN, false, false, false),
+            Action::Redraw
+        );
+        assert!(c.dialog.is_none(), "Enter still presses Close");
+        perm.set_mode(0o755);
+        let _ = fs::set_permissions(&secret, perm);
+        if let Some(home) = c.env.home {
+            let _ = fs::remove_dir_all(home);
+        }
     }
 
     #[test]

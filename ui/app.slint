@@ -116,7 +116,8 @@ export struct Fact {
     // A muted suffix on the same row, e.g. "Counting…".
     suffix: string,
     // The value (and empty-key note) is drawn in `muted`.
-    muted: bool,
+    // Named `dim` so it isn't confused with the window's `muted` color.
+    dim: bool,
     // Hover text; used for the unreadable-folders row.
     tip: string,
 }
@@ -1543,6 +1544,8 @@ export component AppWindow inherits Window {
     in property <[Fact]> props-facts;
     // Which fact row's tooltip is showing; -1 is none.
     in-out property <int> props-tip-line: -1;
+    // The unreadable-folders row, so its tooltip can follow keyboard focus.
+    in property <int> props-focus-tip: -1;
     // How tall the list and grid show, for keeping an item in view.
     out property <length> list-view-h;
     out property <length> grid-view-h;
@@ -3206,7 +3209,7 @@ export component AppWindow inherits Window {
     if !harness && overlay == "properties": Rectangle {
         background: #000000.with-alpha(0.6);
         TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down { root.pointer-used(); } } }
-        property <int> tip-line: root.props-tip-line;
+        property <int> tip-line: root.props-tip-line >= 0 ? root.props-tip-line : (root.dialog-focus == 1 ? root.props-focus-tip : -1);
         props-card := Rectangle {
             width: min(440px, parent.width - 32px);
             height: min(20px + 22px + 12px + props-facts.length * 22px + 16px + 32px + 20px, parent.height - 32px);
@@ -3235,15 +3238,18 @@ export component AppWindow inherits Window {
                         spacing: 0px;
                         for fact[i] in props-facts: Rectangle {
                             height: 22px;
+                            border-radius: 4px;
+                            border-width: root.dialog-focus == 1 && fact.tip != "" ? 2px : 0px;
+                            border-color: accent;
                             property <length> suffix-w: fact.suffix == "" ? 0px : fact-suffix.preferred-width + 8px;
                             Text { text: fact.key; x: 0px; width: 96px; height: parent.height; font-size: 12px; color: muted; vertical-alignment: center; }
                             fact-value := Text {
                                 text: fact.value;
-                                x: fact.key == "" ? 0px : 104px;
-                                width: parent.width - (fact.key == "" ? 0px : 104px) - suffix-w;
+                                x: 104px;
+                                width: parent.width - 104px - suffix-w;
                                 height: parent.height;
                                 font-size: 12px;
-                                color: fact.muted ? muted : text;
+                                color: fact.dim ? root.muted : root.text;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }

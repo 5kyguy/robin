@@ -60,22 +60,24 @@ impl Progress {
                 String::new(),
             )
         } else {
-            (
-                format!("{} ({} bytes)", human_size(self.bytes), group(self.bytes)),
-                String::new(),
-            )
+            (size_with_bytes(self.bytes), String::new())
         }
     }
 
     /// The Contents row, shown once the walk has finished.
     pub fn contents_line(&self) -> String {
-        format!(
-            "{} file{}, {} folder{}",
-            group(self.files),
-            if self.files == 1 { "" } else { "s" },
-            group(self.folders),
-            if self.folders == 1 { "" } else { "s" },
-        )
+        match (self.files, self.folders) {
+            (0, 0) => "Empty".into(),
+            (n, 0) => format!("{} file{}", group(n), if n == 1 { "" } else { "s" }),
+            (0, n) => format!("{} folder{}", group(n), if n == 1 { "" } else { "s" }),
+            (files, folders) => format!(
+                "{} file{}, {} folder{}",
+                group(files),
+                if files == 1 { "" } else { "s" },
+                group(folders),
+                if folders == 1 { "" } else { "s" },
+            ),
+        }
     }
 
     /// The muted unreadable-folders row and its tooltip, if any.
@@ -90,9 +92,9 @@ impl Progress {
         );
         let mut paths = self.unread.clone();
         paths.sort();
-        let mut lines: Vec<String> = paths.iter().take(5).map(|p| shorten(p)).collect();
-        if n > 5 {
-            lines.push(format!("+{} more", n - 5));
+        let mut lines: Vec<String> = paths.iter().take(10).map(|p| shorten(p)).collect();
+        if n > 10 {
+            lines.push(format!("and {} more", n - 10));
         }
         Some((value, lines.join("\n")))
     }
@@ -101,6 +103,16 @@ impl Progress {
 /// `1234567` as `1 234 567`.
 fn group(n: u64) -> String {
     crate::stats::group_digits(n)
+}
+
+/// Finished Size text: `140 B` on its own, and `1.2 KB (1 200 bytes)`
+/// once the value reaches a kilobyte, so the brackets are not a repeat.
+pub fn size_with_bytes(n: u64) -> String {
+    if n < 1000 {
+        human_size(n)
+    } else {
+        format!("{} ({} bytes)", human_size(n), group(n))
+    }
 }
 
 /// Apparent size the way Properties prints file sizes: `1.2 GB`, `12 B`.
@@ -194,7 +206,7 @@ impl Walker<'_> {
         if self.cancelled() {
             return;
         }
-        match dir.list() {
+        match dir.list_while(|| !self.cancelled()) {
             Ok(entries) => {
                 for entry in entries {
                     if self.cancelled() {
@@ -356,6 +368,54 @@ mod tests {
             ("4.8 GB (4 812 345 678 bytes)".into(), String::new())
         );
         assert_eq!(finished.contents_line(), "10 211 files, 2 197 folders");
+        assert_eq!(
+            Progress {
+                files: 2,
+                done: true,
+                ..Progress::default()
+            }
+            .contents_line(),
+            "2 files"
+        );
+        assert_eq!(
+            Progress {
+                folders: 3,
+                done: true,
+                ..Progress::default()
+            }
+            .contents_line(),
+            "3 folders"
+        );
+        assert_eq!(
+            Progress {
+                files: 1,
+                done: true,
+                ..Progress::default()
+            }
+            .contents_line(),
+            "1 file"
+        );
+        assert_eq!(
+            Progress {
+                done: true,
+                ..Progress::default()
+            }
+            .contents_line(),
+            "Empty"
+        );
+        assert_eq!(size_with_bytes(0), "0 B");
+        assert_eq!(size_with_bytes(140), "140 B");
+        assert_eq!(size_with_bytes(999), "999 B");
+        assert_eq!(size_with_bytes(1_000), "1.0 KB (1 000 bytes)");
+        assert_eq!(
+            Progress {
+                bytes: 140,
+                done: true,
+                ..Progress::default()
+            }
+            .size_line(),
+            ("140 B".into(), String::new())
+        );
         let mut partial = finished.clone();
         partial.unread = vec![
             PathBuf::from("/a"),
@@ -371,11 +431,19 @@ mod tests {
         assert_eq!(tip, "/a\n/b\n/c");
         let mut many = partial;
         many.unread
-            .extend((4..=7).map(|i| PathBuf::from(format!("/{i}"))));
+            .extend((4..=14).map(|i| PathBuf::from(format!("/{i}"))));
         let (value, tip) = many.unread_line(|p| p.display().to_string()).unwrap();
-        assert_eq!(value, "7 folders couldn't be read");
-        assert!(tip.ends_with("+2 more"), "{tip}");
-        assert_eq!(tip.lines().count(), 6);
+        assert_eq!(value, "14 folders couldn't be read");
+        assert!(tip.ends_with("and 4 more"), "{tip}");
+        assert_eq!(tip.lines().count(), 11);
+        let ten = Progress {
+            unread: (1..=10).map(|i| PathBuf::from(format!("/{i}"))).collect(),
+            done: true,
+            ..Progress::default()
+        };
+        let (_, tip) = ten.unread_line(|p| p.display().to_string()).unwrap();
+        assert!(!tip.contains("more"), "{tip}");
+        assert_eq!(tip.lines().count(), 10);
         let one = Progress {
             unread: vec![PathBuf::from("/secret")],
             done: true,
@@ -535,6 +603,55 @@ mod tests {
         assert!(early.cancelled && !early.done);
         assert_eq!(early.items(), 0);
         assert!(start.elapsed() < Duration::from_millis(100));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancelling_during_a_large_listing_stops_within_100ms() {
+        let root = tmp("cancel-list");
+        for i in 0..8_000 {
+            fs::write(root.join(format!("f{i}")), b"x").unwrap();
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let started = Arc::new(std::sync::Mutex::new(None::<Instant>));
+        let mark = started.clone();
+        struct ClearHook;
+        impl Drop for ClearHook {
+            fn drop(&mut self) {
+                crate::safety::on_listed_entry(None);
+            }
+        }
+        let _clear = ClearHook;
+        crate::safety::on_listed_entry(Some(Box::new(move |n| {
+            if n == 64 {
+                flag.store(true, Ordering::Relaxed);
+                *mark.lock().unwrap() = Some(Instant::now());
+            }
+            // A fast disk can list the rest of 8 000 files in under 100ms,
+            // so slow the remaining read enough that skipping the mid-list
+            // check would miss the deadline.
+            if n >= 64 {
+                std::thread::sleep(Duration::from_micros(500));
+            }
+        })));
+        let p = count(&[Root::Dir(root.clone())], &cancel, |_| {});
+        let elapsed = started
+            .lock()
+            .unwrap()
+            .expect("the listing should have reached 64 entries")
+            .elapsed();
+        assert!(p.cancelled, "the walk should stop when cancel is set");
+        assert!(!p.done);
+        assert!(
+            p.items() < 8_000,
+            "it must not finish listing the folder, got {}",
+            p.items()
+        );
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "stopped in {elapsed:?}, want under 100ms"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

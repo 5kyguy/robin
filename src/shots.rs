@@ -1646,29 +1646,29 @@ fn file_menu_scene(ui: &AppWindow, view: &str, size: (u32, u32)) {
 
 /// Properties of a folder (or several), mid-count, done, or partial.
 fn folder_size_scene(ui: &AppWindow, view: &str) {
-    use slint::Model;
     let select = |names: &[&str]| {
-        let rows = ui.get_files();
-        for i in 0..rows.row_count() {
-            if let Some(mut r) = rows.row_data(i) {
-                r.selected = names.contains(&r.name.as_str());
-                r.hovered = false;
-                rows.set_row_data(i, r);
-            }
+        let mut rows = files(false);
+        for r in &mut rows {
+            r.selected = names.contains(&r.name.as_str());
+            r.hovered = false;
+        }
+        ui.set_files(ModelRc::new(Rc::new(VecModel::from(rows))));
+        if names.len() > 1 {
+            ui.set_status_left(format!("15 items · 1 hidden · {} selected", names.len()).into());
         }
     };
-    let fact = |key: &str, value: &str, suffix: &str, muted: bool, tip: &str| crate::Fact {
+    let fact = |key: &str, value: &str, suffix: &str, dim: bool, tip: &str| crate::Fact {
         key: key.into(),
         value: value.into(),
         suffix: suffix.into(),
-        muted,
+        dim,
         tip: tip.into(),
     };
     let multi = view == "props-multi-folders";
     if multi {
         select(&["raw-exports", "tatooine-trip"]);
         ui.set_props_title("2 items".into());
-        ui.set_props_glyph("󰈔".into());
+        ui.set_props_glyph("󰉋".into());
         ui.set_props_facts(ModelRc::new(Rc::new(VecModel::from(vec![
             fact("Kind", "2 folders", "", false, ""),
             fact("Size", "4.8 GB (4 812 345 678 bytes)", "", false, ""),
@@ -1727,6 +1727,9 @@ fn folder_size_scene(ui: &AppWindow, view: &str) {
             ui.set_props_tip_line(3);
         }
     }
+    // apply_scene sets this from an unrelated refusal; keep the ring off
+    // so these frames match the real ones (no keyboard focus yet).
+    ui.set_dialog_focus(-1);
     ui.set_overlay("properties".into());
 }
 
