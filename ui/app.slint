@@ -744,12 +744,14 @@ component MetaRow inherits Rectangle {
     in property <string> value;
     in property <color> ink;
     in property <color> muted-ink;
+    // The key column; the info panel's is narrower so exposure lines fit.
+    in property <length> key-w: 120px;
     height: 20px;
     Text {
         text: key;
         x: 0px;
         y: 0px;
-        width: 120px;
+        width: key-w;
         height: parent.height;
         font-size: 12px;
         color: muted-ink;
@@ -758,15 +760,216 @@ component MetaRow inherits Rectangle {
     }
     Text {
         text: value;
-        x: 120px;
+        x: key-w;
         y: 0px;
-        width: parent.width - 120px;
+        width: parent.width - key-w;
         height: parent.height;
         font-size: 12px;
         color: ink;
         horizontal-alignment: right;
         vertical-alignment: center;
         overflow: elide;
+    }
+}
+
+// A section heading in the viewer's info panel: FILE, CAMERA, LOCATION.
+component InfoHeading inherits Text {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    height: 20px;
+}
+
+// The viewer's metadata panel body (DESIGN §5): FILE, then CAMERA and
+// LOCATION when the picture's EXIF has them. LOCATION is hidden behind
+// one row until its eye is clicked, so screenshots never show where a
+// photo was taken unless asked.
+component InfoBody inherits VerticalLayout {
+    in property <string> name;
+    in property <string> dir;
+    in property <[Fact]> facts;
+    in property <[Fact]> camera;
+    in property <bool> has-location;
+    in property <bool> location-shown;
+    in property <[Fact]> location;
+    in property <color> ink;
+    in property <color> muted-ink;
+    in property <color> accent;
+    callback reveal();
+    callback copy();
+    padding: 16px;
+    spacing: 0px;
+    alignment: start;
+    Text { text: name; font-size: 13px; font-weight: 700; color: ink; height: 20px; overflow: elide; }
+    Text { text: dir; font-size: 11px; color: muted-ink; height: 18px; overflow: elide; }
+    Rectangle { height: 12px; }
+    InfoHeading { text: "FILE"; color: muted-ink; }
+    for f in facts: MetaRow { key: f.key; value: f.value; ink: ink; muted-ink: muted-ink; key-w: 80px; }
+    if camera.length > 0: Rectangle { height: 12px; }
+    if camera.length > 0: InfoHeading { text: "CAMERA"; color: muted-ink; }
+    for f in camera: MetaRow { key: f.key; value: f.value; ink: ink; muted-ink: muted-ink; key-w: 80px; }
+    if has-location: Rectangle { height: 12px; }
+    if has-location: InfoHeading { text: "LOCATION"; color: muted-ink; }
+    if has-location && !location-shown: Rectangle {
+        height: 20px;
+        Text { text: "This photo has a location"; x: 0px; width: parent.width - 24px; height: parent.height; font-size: 12px; color: ink; overflow: elide; vertical-alignment: center; }
+        Text {
+            // Nerd Font glyphs draw about twice their advance: start it
+            // 22px in so the whole eye sits inside the panel's padding.
+            text: "󰈈";
+            x: parent.width - 22px;
+            width: 22px;
+            height: parent.height;
+            font-size: 16px;
+            color: eye-touch.has-hover ? accent : muted-ink;
+            horizontal-alignment: left;
+            vertical-alignment: center;
+        }
+        eye-touch := TouchArea { mouse-cursor: pointer; clicked => { root.reveal(); } }
+    }
+    for f in location: MetaRow { key: f.key; value: f.value; ink: ink; muted-ink: muted-ink; key-w: 80px; }
+    if has-location && location-shown: Rectangle {
+        height: 20px;
+        Text {
+            text: "Copy";
+            x: parent.width - self.width;
+            height: parent.height;
+            font-size: 12px;
+            color: accent;
+            vertical-alignment: center;
+            TouchArea { mouse-cursor: pointer; clicked => { root.copy(); } }
+        }
+    }
+}
+
+// The slideshow's control pill, where the toolbar sits (DESIGN §5):
+// prev, play/pause, next, the interval chip, loop and stop.
+component ShowPill inherits Rectangle {
+    in property <bool> paused;
+    in property <bool> looping;
+    in property <bool> picker;
+    in property <string> interval;
+    in property <color> ink;
+    in property <color> accent;
+    in property <color> panel;
+    in property <color> line;
+    in property <color> hover-bg;
+    callback command(string);
+    // Where the interval chip's centre is, for the popover above it.
+    out property <length> chip-centre: row.x + chip.x + chip.width / 2;
+    height: 46px;
+    background: panel;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: line;
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: root.width < 300px ? 12px : 20px;
+        Text {
+            text: "󰁍"; font-size: 16px; color: ink; vertical-alignment: center;
+            TouchArea { mouse-cursor: pointer; clicked => { root.command("prev"); } }
+        }
+        Text {
+            text: paused ? "󰐊" : "󰏤"; font-size: 18px; color: ink; vertical-alignment: center;
+            TouchArea { mouse-cursor: pointer; clicked => { root.command("toggle"); } }
+        }
+        Text {
+            text: "󰁔"; font-size: 16px; color: ink; vertical-alignment: center;
+            TouchArea { mouse-cursor: pointer; clicked => { root.command("next"); } }
+        }
+        Rectangle {
+            width: 4px;
+        }
+        VerticalLayout {
+            alignment: center;
+            chip := Rectangle {
+                width: 40px;
+                height: 24px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: picker ? accent : line;
+                background: picker ? accent.with-alpha(0.18) : chip-touch.has-hover ? hover-bg : transparent;
+                Text { text: interval; font-size: 12px; color: ink; horizontal-alignment: center; vertical-alignment: center; }
+                chip-touch := TouchArea { mouse-cursor: pointer; clicked => { root.command("picker"); } }
+            }
+        }
+        Text {
+            text: "󰑖"; font-size: 16px; color: looping ? accent : ink; vertical-alignment: center;
+            TouchArea { mouse-cursor: pointer; clicked => { root.command("loop"); } }
+        }
+        Text {
+            text: "󰓛"; font-size: 16px; color: ink; vertical-alignment: center;
+            TouchArea { mouse-cursor: pointer; clicked => { root.command("stop"); } }
+        }
+    }
+}
+
+// The interval chip's popover: 2 3 5 10 15 30 seconds, the current one
+// selected.
+component IntervalMenu inherits Rectangle {
+    in property <string> current;
+    in property <color> ink;
+    in property <color> accent;
+    in property <color> panel;
+    in property <color> line;
+    in property <color> hover-bg;
+    callback pick(string);
+    width: 64px;
+    height: 6 * 28px + 8px;
+    background: panel;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: line;
+    VerticalLayout {
+        padding: 4px;
+        for n in ["2", "3", "5", "10", "15", "30"]: Rectangle {
+            height: 28px;
+            border-radius: 6px;
+            background: current == n + "s" ? accent.with-alpha(0.18) : t.has-hover ? hover-bg : transparent;
+            Text { text: n + "s"; font-size: 12px; color: ink; horizontal-alignment: center; vertical-alignment: center; }
+            t := TouchArea { mouse-cursor: pointer; clicked => { root.pick(n); } }
+        }
+    }
+}
+
+// "End of slideshow" [Restart]: an info toast over the viewer, above
+// the filmstrip, like the resume prompt.
+component EndToast inherits Rectangle {
+    in property <color> ink;
+    in property <color> muted-ink;
+    in property <color> accent;
+    in property <color> panel;
+    in property <color> line;
+    callback restart();
+    callback close();
+    height: 40px;
+    background: panel;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: line;
+    Text { text: "󰋽"; x: 14px; width: 18px; height: parent.height; font-size: 14px; color: accent; vertical-alignment: center; }
+    Text { text: "End of slideshow"; x: 38px; width: parent.width - 38px - 104px; height: parent.height; font-size: 13px; color: ink; overflow: elide; vertical-alignment: center; }
+    Text {
+        text: "Restart";
+        x: parent.width - 100px;
+        width: 60px;
+        height: parent.height;
+        font-size: 12px;
+        color: accent;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        TouchArea { mouse-cursor: pointer; clicked => { root.restart(); } }
+    }
+    Text {
+        text: "󰅖";
+        x: parent.width - 30px;
+        width: 18px;
+        height: parent.height;
+        font-size: 14px;
+        color: muted-ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
     }
 }
 
@@ -973,6 +1176,35 @@ export component AppWindow inherits Window {
     // The current item's place in view-tiles.
     in property <int> view-tile-at;
     in property <[Fact]> view-facts;
+    // CAMERA and LOCATION from the picture's EXIF (src/photo.rs).
+    in property <[Fact]> view-camera;
+    in property <bool> view-has-location: false;
+    in property <bool> view-location-shown: false;
+    in property <[Fact]> view-location;
+    callback view-location-reveal();
+    callback view-location-copy();
+    // The slideshow (src/slideshow.rs): the pill, the hairline's clock
+    // (restarted when view-show-epoch changes), the end toast, and the
+    // last slide fading out over the new one.
+    in property <bool> view-show-on: false;
+    in property <bool> view-show-paused: false;
+    in property <bool> view-show-controls: false;
+    in property <bool> view-show-picker: false;
+    in property <bool> view-show-loop: false;
+    in property <string> view-show-interval: "5s";
+    in property <int> view-show-ms: 5000;
+    in property <int> view-show-epoch: 0;
+    in property <bool> view-show-armed: false;
+    in property <float> view-show-frozen: 0;
+    // Renders pin the hairline (0..1); negative runs it off the clock.
+    in property <float> view-show-fixed: -1;
+    in property <bool> view-show-ended: false;
+    in property <image> view-prev-image;
+    in property <float> view-prev-w: 0;
+    in property <float> view-prev-h: 0;
+    in property <bool> view-fade: true;
+    // "prev"|"next"|"toggle"|"loop"|"stop"|"picker"|"2".."30"|"restart"|"end-close".
+    callback view-show(string);
     callback view-close();
     callback view-go(int);
     callback view-key(string);
@@ -3388,9 +3620,31 @@ export component AppWindow inherits Window {
             y: (parent.height - self.height) / 2 + view-pan-y * 1px;
             image-fit: fill;
         }
+        // Slideshow crossfade (400ms, DESIGN §5): the last slide lies over
+        // the new one at fit and fades out.
+        property <float> prev-fit: view-prev-w <= 0 || view-prev-h <= 0 ? 1 : min(1, (open-w / 1px) / view-prev-w, (self.height / 1px) / view-prev-h);
+        prev-slide := Image {
+            source: view-prev-image;
+            visible: view-show-on;
+            width: view-prev-w * prev-fit * 1px;
+            height: view-prev-h * prev-fit * 1px;
+            x: (open-w - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            image-fit: fill;
+            opacity: 1;
+        }
+        states [
+            faded when view-fade: {
+                prev-slide.opacity: 0;
+                in {
+                    animate prev-slide.opacity { duration: 400ms; easing: ease-in-out; }
+                }
+            }
+        ]
         // The loading area stops above the filmstrip and below the top bar,
-        // where a decoded picture at fit would sit.
-        property <bool> strip-on: view-chrome && view-strip && view-tiles.length > 1;
+        // where a decoded picture at fit would sit. During a slideshow the
+        // filmstrip only shows if F turned it on.
+        property <bool> strip-on: (view-chrome || view-show-on) && view-strip && view-tiles.length > 1;
         property <length> load-top: strip-on ? 64px : 0px;
         // Never negative: a window shorter than the strip shows no box.
         property <length> load-h: max(0px, strip-on ? self.height - 64px - 144px : self.height);
@@ -3479,9 +3733,14 @@ export component AppWindow inherits Window {
                     text: "󰋽"; font-size: 16px; width: 20px; color: view-info ? accent : text; vertical-alignment: center;
                     TouchArea { clicked => { root.view-key("i"); } }
                 }
+                // Slideshow, from this still (S).
+                if !view-playing: Text {
+                    text: "󰐊"; font-size: 16px; width: 20px; color: show-touch.has-hover ? accent : text; vertical-alignment: center;
+                    show-touch := TouchArea { mouse-cursor: pointer; clicked => { root.view-key("s"); } }
+                }
             }
         }
-        if view-chrome && view-strip && view-tiles.length > 1: Rectangle {
+        if strip-on: Rectangle {
             y: parent.height - 16px - 46px - 12px - self.height;
             x: (open-w - self.width) / 2;
             // A strip wider than the window is cut at its rounded ends and
@@ -3826,30 +4085,94 @@ export component AppWindow inherits Window {
             // Facts past the panel's height scroll.
             Flickable {
             viewport-height: facts.preferred-height;
-            facts := VerticalLayout {
+            facts := InfoBody {
                 width: parent.width;
-                padding: 16px;
-                spacing: 0px;
-                alignment: start;
-                Text { text: view-name; font-size: 13px; font-weight: 700; color: text; height: 20px; overflow: elide; }
-                Text { text: view-dir; font-size: 11px; color: muted; height: 18px; overflow: elide; }
-                Rectangle { height: 12px; }
-                Text { text: "FILE"; font-size: 11px; font-weight: 700; letter-spacing: 1px; color: muted; height: 20px; }
-                for f in view-facts: MetaRow { key: f.key; value: f.value; ink: root.text; muted-ink: root.muted; }
+                name: view-name;
+                dir: view-dir;
+                facts: view-facts;
+                camera: view-camera;
+                has-location: view-has-location;
+                location-shown: view-location-shown;
+                location: view-location;
+                ink: root.text;
+                muted-ink: root.muted;
+                accent: root.accent;
+                reveal => { root.view-location-reveal(); }
+                copy => { root.view-location-copy(); }
             }
             }
+        }
+        // The slideshow's 2px hairline along the bottom edge: accent while
+        // it plays, frozen in muted while paused.
+        if view-show-on: Rectangle {
+            property <int> epoch: view-show-epoch;
+            property <duration> t0;
+            init => { self.t0 = animation-tick(); }
+            changed epoch => { self.t0 = animation-tick(); }
+            property <float> frac: view-show-fixed >= 0 ? view-show-fixed
+                : view-show-paused ? view-show-frozen
+                : view-show-armed ? clamp((animation-tick() - self.t0) / (view-show-ms * 1ms), 0, 1)
+                : 0;
+            x: 0px;
+            y: parent.height - 2px;
+            width: parent.width * frac;
+            height: 2px;
+            background: view-show-paused ? muted : accent;
+        }
+        if view-show-on && view-show-controls: show-pill := ShowPill {
+            y: parent.height - 16px - 46px;
+            x: (open-w - self.width) / 2;
+            width: min(360px, open-w - 32px);
+            paused: view-show-paused;
+            looping: view-show-loop;
+            picker: view-show-picker;
+            interval: view-show-interval;
+            ink: root.text;
+            accent: root.accent;
+            panel: bg.with-alpha(0.86);
+            line: hairline;
+            hover-bg: hover;
+            command(c) => { root.view-show(c); }
+            if view-show-picker: IntervalMenu {
+                x: max(0px - (open-w - parent.width) / 2 + 16px, parent.chip-centre - self.width / 2);
+                y: 0px - self.height - 8px;
+                current: view-show-interval;
+                ink: root.text;
+                accent: root.accent;
+                panel: bg.with-alpha(0.92);
+                line: hairline;
+                hover-bg: hover;
+                pick(n) => { root.view-show(n); }
+            }
+        }
+        if view-show-ended: EndToast {
+            x: (open-w - self.width) / 2;
+            y: parent.height - 16px - 46px - 16px - (strip-on ? 72px : 0px) - self.height;
+            width: min(320px, open-w - 32px);
+            ink: root.text;
+            muted-ink: root.muted;
+            accent: root.accent;
+            panel: bg.with-alpha(0.86);
+            line: hairline;
+            restart => { root.view-show("restart"); }
+            close => { root.view-show("end-close"); }
         }
     }
     if !harness && viewer != "": Rectangle {
         clip: true;
         // Same rules as the live viewer above: the panel docks from 720 up.
         property <bool> info-docked: parent.width >= 720px;
-        property <length> open-w: viewer == "info" && info-docked ? parent.width - 328px : parent.width;
+        property <bool> is-video: viewer == "video" || viewer == "scrub" || viewer == "resume";
+        property <bool> is-info: viewer == "info" || viewer == "info-exif" || viewer == "info-exif-partial" || viewer == "info-no-exif" || viewer == "info-location-shown";
+        property <bool> is-show: viewer == "slideshow" || viewer == "slideshow-controls" || viewer == "slideshow-paused" || viewer == "slideshow-interval" || viewer == "slideshow-end";
+        // The slideshow hides the chrome; it is back once the show ends.
+        property <bool> chrome-on: viewer != "hidden" && (!is-show || viewer == "slideshow-end");
+        property <length> open-w: is-info && info-docked ? parent.width - 328px : parent.width;
         property <length> strip-w: min(844px, open-w - 32px);
         property <length> tools-w: min(420px, open-w - 32px);
         background: #000000;
         Rectangle { background: bg.with-alpha(0.30); width: parent.width; height: parent.height; }
-        if viewer == "image" || viewer == "hidden" || viewer == "info" || viewer == "slideshow": Image {
+        if viewer == "image" || viewer == "hidden" || is-info || is-show: Image {
             x: 0px;
             y: 0px;
             width: parent.width;
@@ -3865,7 +4188,7 @@ export component AppWindow inherits Window {
             y: (parent.height - self.height) / 2;
             image-fit: contain;
         }
-        if viewer == "video" || viewer == "scrub" || viewer == "resume": Image {
+        if is-video: Image {
             x: 0px;
             y: 0px;
             width: parent.width;
@@ -3873,7 +4196,7 @@ export component AppWindow inherits Window {
             source: @image-url("../assets/viewer/speeder-frame.png");
             image-fit: contain;
         }
-        if viewer != "hidden" && viewer != "slideshow": Rectangle {
+        if chrome-on: Rectangle {
             y: 16px;
             x: (open-w - self.width) / 2;
             width: min(560px, open-w - 32px);
@@ -3894,7 +4217,7 @@ export component AppWindow inherits Window {
                 Text { text: "󰇘"; font-size: 16px; color: text; vertical-alignment: center; }
             }
         }
-        if viewer != "hidden" && viewer != "slideshow": Rectangle {
+        if chrome-on: Rectangle {
             y: parent.height - 138px;
             x: (open-w - self.width) / 2;
             width: strip-w;
@@ -3923,7 +4246,7 @@ export component AppWindow inherits Window {
                 FilmTile { shot: @image-url("../assets/viewer/tile-c.png"); current: false; ring: root.accent; }
             }
         }
-        if viewer != "hidden" && viewer != "slideshow" && viewer != "video" && viewer != "scrub" && viewer != "resume": Rectangle {
+        if chrome-on && !is-video: Rectangle {
             y: parent.height - 16px - 46px;
             x: (open-w - self.width) / 2;
             width: tools-w;
@@ -4015,7 +4338,7 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
             }
         }
-        if viewer == "info": Rectangle {
+        if is-info: Rectangle {
             width: min(300px, parent.width - 32px);
             x: parent.width - 16px - self.width;
             y: info-docked ? 72px : 64px;
@@ -4028,30 +4351,18 @@ export component AppWindow inherits Window {
             clip: true;
             Flickable {
             viewport-height: mock-facts.preferred-height;
-            mock-facts := VerticalLayout {
+            mock-facts := InfoBody {
                 width: parent.width;
-                padding: 16px;
-                spacing: 0px;
-                alignment: start;
-                Text { text: "dune-sunset-0412.jpg"; font-size: 13px; font-weight: 700; color: text; height: 20px; }
-                Text { text: "~/Pictures/tatooine-trip"; font-size: 11px; color: muted; height: 18px; }
-                Rectangle { height: 12px; }
-                Text { text: "FILE"; font-size: 11px; font-weight: 700; letter-spacing: 1px; color: muted; height: 20px; }
-                MetaRow { key: "Size"; value: "6.2 MB"; ink: root.text; muted-ink: root.muted; }
-                MetaRow { key: "Type"; value: "JPEG"; ink: root.text; muted-ink: root.muted; }
-                MetaRow { key: "Dimensions"; value: "6000 × 4000"; ink: root.text; muted-ink: root.muted; }
-                MetaRow { key: "Modified"; value: "2026-10-30 15:41"; ink: root.text; muted-ink: root.muted; }
-                Rectangle { height: 12px; }
-                Text { text: "CAMERA"; font-size: 11px; font-weight: 700; letter-spacing: 1px; color: muted; height: 20px; }
-                MetaRow { key: "Model"; value: "Fujifilm X-T5"; ink: root.text; muted-ink: root.muted; }
-                MetaRow { key: "Lens"; value: "XF 23mm F1.4"; ink: root.text; muted-ink: root.muted; }
-                MetaRow { key: "ISO"; value: "160"; ink: root.text; muted-ink: root.muted; }
-                MetaRow { key: "Aperture"; value: "f/8"; ink: root.text; muted-ink: root.muted; }
-                MetaRow { key: "Shutter"; value: "1/500"; ink: root.text; muted-ink: root.muted; }
-                MetaRow { key: "Focal"; value: "23 mm"; ink: root.text; muted-ink: root.muted; }
-                Rectangle { height: 12px; }
-                Text { text: "LOCATION"; font-size: 11px; font-weight: 700; letter-spacing: 1px; color: muted; height: 20px; }
-                MetaRow { key: "Coords"; value: "33.98, 7.60"; ink: root.text; muted-ink: root.muted; }
+                name: view-name;
+                dir: view-dir;
+                facts: view-facts;
+                camera: view-camera;
+                has-location: view-has-location;
+                location-shown: view-location-shown;
+                location: view-location;
+                ink: root.text;
+                muted-ink: root.muted;
+                accent: root.accent;
             }
             }
         }
@@ -4102,11 +4413,56 @@ export component AppWindow inherits Window {
             border-color: hairline;
             Text { text: "Resume at 02:14?"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
         }
-        if viewer == "slideshow": Rectangle {
+        if is-show && viewer != "slideshow-end": Rectangle {
             y: parent.height - 2px;
             height: 2px;
             width: parent.width * 0.4;
-            background: accent;
+            background: viewer == "slideshow-paused" ? muted : accent;
+        }
+        if viewer == "slideshow-paused": Rectangle {
+            x: parent.width - 16px - self.width;
+            y: 16px;
+            width: 64px;
+            height: 28px;
+            background: bg.with-alpha(0.86);
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: hairline;
+            Text { text: "Paused"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        if viewer == "slideshow-controls" || viewer == "slideshow-interval": ShowPill {
+            y: parent.height - 16px - 46px;
+            x: (open-w - self.width) / 2;
+            width: min(360px, open-w - 32px);
+            paused: false;
+            looping: false;
+            picker: viewer == "slideshow-interval";
+            interval: "5s";
+            ink: root.text;
+            accent: root.accent;
+            panel: bg.with-alpha(0.86);
+            line: hairline;
+            hover-bg: hover;
+            if viewer == "slideshow-interval": IntervalMenu {
+                x: max(0px - (open-w - parent.width) / 2 + 16px, parent.chip-centre - self.width / 2);
+                y: 0px - self.height - 8px;
+                current: "5s";
+                ink: root.text;
+                accent: root.accent;
+                panel: bg.with-alpha(0.92);
+                line: hairline;
+                hover-bg: hover;
+            }
+        }
+        if viewer == "slideshow-end": EndToast {
+            x: (open-w - self.width) / 2;
+            y: parent.height - 194px;
+            width: min(320px, open-w - 32px);
+            ink: root.text;
+            muted-ink: root.muted;
+            accent: root.accent;
+            panel: bg.with-alpha(0.86);
+            line: hairline;
         }
     }
 

@@ -42,6 +42,16 @@ pub fn media(name: &Path) -> Option<Media> {
     }
 }
 
+/// A still the slideshow shows: an image the decoder reads. Videos,
+/// audio and HEIC (which the viewer can't decode yet) are skipped.
+pub fn showable(name: &Path) -> bool {
+    let heic = name
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("heic") || e.eq_ignore_ascii_case("heif"));
+    media(name) == Some(Media::Image) && !heic
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Zoom {
     Fit,
@@ -65,6 +75,16 @@ pub struct Viewer {
     /// The top bar, filmstrip and toolbar are hidden while zoomed past
     /// fit, until the mouse moves.
     pub chrome_hidden: bool,
+    /// The slideshow, while one runs (src/slideshow.rs).
+    pub show: Option<crate::slideshow::Show>,
+    /// The interval and loop the last show in this viewer used, so a
+    /// restart keeps them.
+    pub show_setup: (u32, bool),
+    /// LOCATION's coordinates were revealed; they stay revealed until
+    /// the viewer closes, so a screenshot only shows them when asked.
+    pub location_shown: bool,
+    /// The show ran off the last still: "End of slideshow" [Restart].
+    pub show_ended: bool,
 }
 
 /// How far one arrow key pans, in screen pixels.
@@ -102,6 +122,10 @@ impl Viewer {
             strip: true,
             pan: (0.0, 0.0),
             chrome_hidden: false,
+            show: None,
+            show_setup: (crate::slideshow::DEFAULT_INTERVAL, false),
+            location_shown: false,
+            show_ended: false,
         })
     }
 
@@ -115,6 +139,9 @@ impl Viewer {
         self.items.retain(|n| keep(n));
         if self.items.is_empty() {
             return false;
+        }
+        if self.show.is_some() && !self.items.iter().any(|n| showable(Path::new(n))) {
+            self.stop_show();
         }
         if self.items.len() != before {
             match self.items.iter().position(|n| *n == current) {

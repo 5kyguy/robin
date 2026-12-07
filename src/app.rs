@@ -675,6 +675,19 @@ pub mod keys {
     pub const F11: &str = "\u{F70E}";
 }
 
+/// What a viewer step means for the window.
+fn step_action(step: crate::viewer::Step) -> Action {
+    match step {
+        crate::viewer::Step::Ignored => Action::None,
+        _ => Action::Redraw,
+    }
+}
+
+/// `name` is still in `dir` (not deleted since the listing was read).
+fn present(dir: &Path, name: &OsString) -> bool {
+    std::fs::symlink_metadata(dir.join(name)).is_ok()
+}
+
 /// Ctrl+letter arrives either as the letter or as its control character.
 fn ctrl_letter(text: &str, letter: char) -> bool {
     let ctl = char::from(letter.to_ascii_lowercase() as u8 - b'a' + 1);
@@ -793,8 +806,16 @@ impl Controller {
         }
     }
 
-    /// The mouse moved over the viewer: bring the chrome back.
+    /// The mouse moved over the viewer: bring the chrome back, or during
+    /// a slideshow the control pill.
     pub fn viewer_wake(&mut self) -> Action {
+        if let Some(v) = self.viewer.as_mut().filter(|v| v.show.is_some()) {
+            return if v.show_controls() {
+                Action::Redraw
+            } else {
+                Action::None
+            };
+        }
         match self.viewer.as_mut() {
             Some(v) if v.chrome_hidden => {
                 v.chrome_hidden = false;
@@ -816,6 +837,52 @@ impl Controller {
         match self.viewer.as_mut() {
             Some(v) if !v.chrome_hidden && (playing || v.zoomed(image, view)) => {
                 v.chrome_hidden = true;
+                Action::Redraw
+            }
+            _ => Action::None,
+        }
+    }
+
+    /// A slideshow control: the pill's buttons, the interval popover, and
+    /// [Restart] on the end toast.
+    pub fn viewer_show(&mut self, cmd: &str) -> Action {
+        let dir = self.dir.clone();
+        match self.viewer.as_mut() {
+            Some(v) => step_action(v.show_command(cmd, &|n| present(&dir, n))),
+            None => Action::None,
+        }
+    }
+
+    /// The slide's time ran out.
+    pub fn show_tick(&mut self) -> crate::slideshow::Tick {
+        let dir = self.dir.clone();
+        match self.viewer.as_mut() {
+            Some(v) => v.tick(&|n| present(&dir, n)),
+            None => crate::slideshow::Tick::Idle,
+        }
+    }
+
+    /// The pill's or the "Paused" chip's time ran out.
+    pub fn show_idle(&mut self, chip: bool) -> Action {
+        let changed = self.viewer.as_mut().is_some_and(|v| {
+            if chip {
+                v.hide_chip()
+            } else {
+                v.hide_controls()
+            }
+        });
+        if changed {
+            Action::Redraw
+        } else {
+            Action::None
+        }
+    }
+
+    /// The eye on LOCATION: show the coordinates until the viewer closes.
+    pub fn reveal_location(&mut self) -> Action {
+        match self.viewer.as_mut() {
+            Some(v) if !v.location_shown => {
+                v.location_shown = true;
                 Action::Redraw
             }
             _ => Action::None,
@@ -1614,6 +1681,18 @@ impl Controller {
             }
             if text == keys::RETURN || text == keys::F11 {
                 return Action::Fullscreen;
+            }
+            // The slideshow takes its keys first; zoom, turn, I and F
+            // pause it and carry on below.
+            let dir = self.dir.clone();
+            let exists = |n: &OsString| present(&dir, n);
+            if let Some(v) = self.viewer.as_mut() {
+                if let Some(step) = v.show_key(text, &exists) {
+                    return step_action(step);
+                }
+                if v.show.is_none() && (text == "s" || text == "S") {
+                    return step_action(v.start_show(&exists));
+                }
             }
             if let Some(action) = self.play_key(text, shift) {
                 return action;
@@ -2753,6 +2832,8 @@ struct State {
     arm_timer: slint::Timer,
     /// Hides the viewer's chrome again after the mouse stops, when zoomed.
     chrome_timer: slint::Timer,
+    /// The slideshow's timers and what they were armed for.
+    show: ShowClock,
     /// Live refresh: the watch on `ctl.dir`, its debounce and poll timer.
     watch: Option<crate::watch::Watch>,
     /// Set while the open folder can't be watched.
@@ -4929,6 +5010,7 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         toasts: ToastStack::default(),
         arm_timer: slint::Timer::default(),
         chrome_timer: slint::Timer::default(),
+        show: ShowClock::default(),
         watch: None,
         fallback: None,
         debounce: debounce(),
@@ -5175,6 +5257,30 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
             }
             // Each move restarts the idle clock.
             arm_chrome_idle(&ui, &st_vw);
+            let s = st_vw.borrow();
+            if s.ctl.viewer.as_ref().is_some_and(|v| v.show.is_some()) {
+                arm_show_pill(&s.show);
+            }
+        }
+    });
+    let (w_vs, st_vs) = (ui.as_weak(), state.clone());
+    ui.on_view_show(move |cmd| {
+        let action = st_vs.borrow_mut().ctl.viewer_show(&cmd);
+        if let Some(ui) = w_vs.upgrade() {
+            apply(&ui, &st_vs, action);
+        }
+    });
+    let (w_vl, st_vl) = (ui.as_weak(), state.clone());
+    ui.on_view_location_reveal(move || {
+        let action = st_vl.borrow_mut().ctl.reveal_location();
+        if let Some(ui) = w_vl.upgrade() {
+            apply(&ui, &st_vl, action);
+        }
+    });
+    let (w_vy, st_vy) = (ui.as_weak(), state.clone());
+    ui.on_view_location_copy(move || {
+        if let Some(ui) = w_vy.upgrade() {
+            copy_location(&ui, &st_vy);
         }
     });
     let (w_vt, st_vt) = (ui.as_weak(), state.clone());
@@ -6127,9 +6233,35 @@ struct Pics {
     /// Tiles being made now (one batch at a time).
     tiles_pending: std::collections::HashSet<PathBuf>,
     spinner: Option<slint::Timer>,
+    /// What the current picture's EXIF says (CAMERA, LOCATION).
+    photo: Option<(PathBuf, crate::photo::Photo)>,
+    /// The slideshow's next still, decoded ahead so a slow decode never
+    /// stretches the interval; and the one being decoded now.
+    pre: Option<(PathBuf, Preloaded)>,
+    pre_pending: Option<PathBuf>,
 }
 
+/// A still decoded ahead of the slideshow, ready to show.
+type Preloaded = (
+    std::result::Result<(Arc<image::RgbaImage>, Px), crate::picture::Why>,
+    crate::photo::Photo,
+);
+
 impl Pics {
+    /// Show a decoded still now: the current picture, its turn reset.
+    fn adopt(&mut self, path: PathBuf, (pic, photo): Preloaded) {
+        self.want = None;
+        self.spinner = None;
+        self.turning = None;
+        self.shown = None;
+        let pic = pic.map(|(img, px)| {
+            self.shown = Some((path.clone(), 0, slint::Image::from_rgba8(px)));
+            img
+        });
+        self.photo = Some((path.clone(), photo));
+        self.full = Some((path, pic));
+    }
+
     /// The viewer closed: drop every picture, and make whatever is still
     /// decoding land stale instead of starting what waited behind it.
     fn close(&mut self) {
@@ -6174,6 +6306,8 @@ enum DecodeJob {
         ticket: u64,
         path: PathBuf,
     },
+    /// The slideshow's next still, ahead of time.
+    Pre { gen: u64, path: PathBuf },
     Turn {
         gen: u64,
         path: PathBuf,
@@ -6195,6 +6329,12 @@ enum DecodeDone {
         ticket: u64,
         path: PathBuf,
         pic: std::result::Result<(Arc<image::RgbaImage>, Px), crate::picture::Why>,
+        photo: crate::photo::Photo,
+    },
+    Pre {
+        gen: u64,
+        path: PathBuf,
+        pre: Preloaded,
     },
     Turn {
         gen: u64,
@@ -6210,17 +6350,20 @@ impl DecodeJob {
     fn perform(self) -> DecodeDone {
         match self {
             DecodeJob::Full { gen, ticket, path } => {
-                let pic = crate::picture::full(&path).map(|img| {
-                    let px = prepare(&img, 0, SHOWN_SIDE);
-                    (Arc::new(img), px)
-                });
+                let (pic, photo) = decode_full(&path);
                 DecodeDone::Full {
                     gen,
                     ticket,
                     path,
                     pic,
+                    photo,
                 }
             }
+            DecodeJob::Pre { gen, path } => DecodeDone::Pre {
+                gen,
+                pre: decode_full(&path),
+                path,
+            },
             DecodeJob::Turn {
                 gen,
                 path,
@@ -6250,6 +6393,17 @@ impl DecodeJob {
     }
 }
 
+/// Decode a still for the viewer with its EXIF, on a worker.
+fn decode_full(path: &Path) -> Preloaded {
+    match crate::picture::full(path) {
+        Ok((img, photo)) => {
+            let px = prepare(&img, 0, SHOWN_SIDE);
+            (Ok((Arc::new(img), px)), photo)
+        }
+        Err(why) => (Err(why), crate::photo::Photo::default()),
+    }
+}
+
 /// Run a decode on a worker thread (or hold it for the render harness).
 fn start_decode(job: DecodeJob) {
     if SCRIPTED.with(|s| s.get()) {
@@ -6276,6 +6430,7 @@ fn decode_landed(ui: &AppWindow, st: &Shared, done: DecodeDone) {
                 ticket,
                 path,
                 pic,
+                photo,
             } => {
                 // Always counted off, so a close can't leave a slot taken.
                 let (wanted, next) = pics.decodes.finish(ticket);
@@ -6290,15 +6445,14 @@ fn decode_landed(ui: &AppWindow, st: &Shared, done: DecodeDone) {
                 if gen != current || !wanted || pics.want.as_ref() != Some(&path) {
                     return;
                 }
-                pics.want = None;
-                pics.spinner = None;
-                pics.turning = None;
-                pics.shown = None;
-                let pic = pic.map(|(img, px)| {
-                    pics.shown = Some((path.clone(), 0, slint::Image::from_rgba8(px)));
-                    img
-                });
-                pics.full = Some((path, pic));
+                pics.adopt(path, (pic, photo));
+            }
+            DecodeDone::Pre { gen, path, pre } => {
+                if gen != current || pics.pre_pending.as_ref() != Some(&path) {
+                    return;
+                }
+                pics.pre_pending = None;
+                pics.pre = Some((path, pre));
             }
             DecodeDone::Turn {
                 gen,
@@ -6723,6 +6877,7 @@ fn sync_viewer(ui: &AppWindow, s: &State) {
     let ctl = &s.ctl;
     let Some(v) = ctl.viewer.as_ref() else {
         ui.set_view_on(false);
+        sync_show(ui, s);
         stop_playback(s);
         let mut pics = s.pics.borrow_mut();
         if pics.full.is_some() || pics.want.is_some() || !pics.tiles.is_empty() {
@@ -6752,6 +6907,7 @@ fn sync_viewer(ui: &AppWindow, s: &State) {
         sync_still(ui, s, &path)
     };
     sync_viewer_tail(ui, s, &name, dims);
+    sync_show(ui, s);
 }
 
 /// The open still: decode it (off the UI thread), turn it, and show it
@@ -6761,7 +6917,15 @@ fn sync_still(ui: &AppWindow, s: &State, path: &Path) -> Option<(u32, u32)> {
     let v = ctl.viewer.as_ref()?;
     let path = path.to_path_buf();
     let mut pics = s.pics.borrow_mut();
-    let ready = pics.full.as_ref().map(|f| &f.0) == Some(&path);
+    let mut ready = pics.full.as_ref().map(|f| &f.0) == Some(&path);
+    // The slideshow decoded this one ahead: show it straight away.
+    if !ready && pics.pre.as_ref().is_some_and(|p| p.0 == path) {
+        if let Some((p, pre)) = pics.pre.take() {
+            pics.adopt(p, pre);
+            ui.set_view_spinner(false);
+            ready = true;
+        }
+    }
     if !ready && pics.want.as_ref() != Some(&path) {
         pics.want = Some(path.clone());
         if let Some((ticket, path)) = pics.decodes.request(path.clone()) {
@@ -6929,6 +7093,229 @@ fn sync_viewer_tail(ui: &AppWindow, s: &State, name: &str, dims: Option<(u32, u3
         .collect();
     ui.set_view_facts(Rc::new(VecModel::from(facts)).into());
     ui.set_view_dir(tilde(ctl.crumb_dir(), ctl.env.home.as_deref()).into());
+    // CAMERA and LOCATION, once this picture's EXIF has been read.
+    let path = ctl.dir.join(v.current());
+    let photo = pics
+        .photo
+        .as_ref()
+        .filter(|(p, _)| *p == path)
+        .map(|(_, photo)| photo);
+    let to_facts = |rows: &[(String, String)]| -> ModelRc<crate::Fact> {
+        Rc::new(VecModel::from(
+            rows.iter()
+                .map(|(k, v)| crate::Fact {
+                    key: k.into(),
+                    value: v.into(),
+                })
+                .collect::<Vec<_>>(),
+        ))
+        .into()
+    };
+    ui.set_view_camera(to_facts(photo.map_or(&[][..], |p| &p.camera)));
+    let location = photo.and_then(|p| p.location.as_ref());
+    ui.set_view_has_location(location.is_some());
+    ui.set_view_location_shown(v.location_shown);
+    let rows = match location {
+        Some(l) if v.location_shown => l.rows(),
+        _ => Vec::new(),
+    };
+    ui.set_view_location(to_facts(&rows));
+}
+
+/// The slideshow's clocks (DESIGN §5). Each slide's timer starts once
+/// the slide is painted, so a slow decode never cuts its time short.
+#[derive(Default)]
+struct ShowClock {
+    slide: slint::Timer,
+    /// The (epoch, path) the slide timer runs for, and since when.
+    armed: RefCell<Option<(u64, PathBuf)>>,
+    armed_at: std::cell::Cell<Option<std::time::Instant>>,
+    /// How far the hairline had run when the show paused.
+    frozen: std::cell::Cell<f32>,
+    /// Counts arms, so the hairline restarts with each slide.
+    arms: std::cell::Cell<i32>,
+    pill: slint::Timer,
+    chip: slint::Timer,
+    chip_seen: std::cell::Cell<bool>,
+    fade: slint::Timer,
+    /// Closes the "End of slideshow" toast, like any action toast.
+    end: slint::Timer,
+    end_seen: std::cell::Cell<bool>,
+    /// The slide on screen, to crossfade from when the next one lands.
+    last: RefCell<Option<(PathBuf, slint::Image)>>,
+}
+
+/// Hide the slideshow's control pill after the pointer rests.
+fn arm_show_pill(clock: &ShowClock) {
+    clock.pill.start(
+        slint::TimerMode::SingleShot,
+        Duration::from_millis(crate::slideshow::CONTROLS_IDLE_MS),
+        || {
+            with_state(|ui, st| {
+                let action = st.borrow_mut().ctl.show_idle(false);
+                apply(&ui, st, action);
+            })
+        },
+    );
+}
+
+/// A slide's time ran out: on to the next still, or the end toast.
+fn show_timer_fired(ui: &AppWindow, st: &Shared) {
+    st.borrow_mut().ctl.show_tick();
+    *st.borrow().show.armed.borrow_mut() = None;
+    apply(ui, st, Action::Redraw);
+}
+
+/// For the render harness: run the slide timer out now.
+pub fn script_show_tick() {
+    with_state(|ui, st| show_timer_fired(&ui, st));
+}
+
+/// The slideshow's share of the viewer: the pill, the hairline, the
+/// crossfade, the slide timer and the preload of the next still.
+fn sync_show(ui: &AppWindow, s: &State) {
+    let clock = &s.show;
+    let ctl = &s.ctl;
+    // "End of slideshow" [Restart]: an info toast over the viewer, which
+    // goes after 8s like any toast with a button.
+    let ended = ctl.viewer.as_ref().is_some_and(|v| v.show_ended);
+    ui.set_view_show_ended(ended);
+    if ended && !clock.end_seen.get() {
+        clock
+            .end
+            .start(slint::TimerMode::SingleShot, Duration::from_secs(8), || {
+                with_state(|ui, st| {
+                    let action = st.borrow_mut().ctl.viewer_show("end-close");
+                    apply(&ui, st, action);
+                })
+            });
+    }
+    if !ended {
+        clock.end.stop();
+    }
+    clock.end_seen.set(ended);
+    let Some((v, show)) = ctl
+        .viewer
+        .as_ref()
+        .and_then(|v| v.show.as_ref().map(|show| (v, show)))
+    else {
+        clock.slide.stop();
+        clock.pill.stop();
+        clock.chip.stop();
+        *clock.armed.borrow_mut() = None;
+        clock.chip_seen.set(false);
+        *clock.last.borrow_mut() = None;
+        ui.set_view_show_on(false);
+        ui.set_view_show_controls(false);
+        ui.set_view_show_picker(false);
+        ui.set_view_fade(true);
+        ui.set_view_prev_image(slint::Image::default());
+        return;
+    };
+    ui.set_view_show_on(true);
+    ui.set_view_counter(v.show_counter().into());
+    ui.set_view_chrome(false);
+    ui.set_view_show_paused(show.paused);
+    ui.set_view_show_controls(show.controls || show.picker);
+    ui.set_view_show_picker(show.picker);
+    ui.set_view_show_loop(show.looping);
+    ui.set_view_show_interval(crate::slideshow::interval_label(show.interval).into());
+    ui.set_view_show_ms((show.interval * 1000) as i32);
+    if show.chip {
+        ui.set_view_zoom("Paused".into());
+    }
+    if show.chip && !clock.chip_seen.get() {
+        clock.chip.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(crate::slideshow::CHIP_MS),
+            || {
+                with_state(|ui, st| {
+                    let action = st.borrow_mut().ctl.show_idle(true);
+                    apply(&ui, st, action);
+                })
+            },
+        );
+    }
+    clock.chip_seen.set(show.chip);
+    if show.controls && !clock.pill.running() {
+        arm_show_pill(clock);
+    }
+    let scripted = SCRIPTED.with(|x| x.get());
+    let path = ctl.dir.join(v.current());
+    let mut pics = s.pics.borrow_mut();
+    let painted = pics.shown.as_ref().is_some_and(|p| p.0 == path)
+        || pics
+            .full
+            .as_ref()
+            .is_some_and(|f| f.0 == path && f.1.is_err());
+    // Crossfade: the last slide lies over the new one and fades out.
+    if let Some((p, _, img)) = pics.shown.as_ref().filter(|p| p.0 == path) {
+        let mut last = clock.last.borrow_mut();
+        if let Some((_, prev)) = last.take().filter(|l| l.0 != *p) {
+            let size = prev.size();
+            ui.set_view_prev_image(prev);
+            ui.set_view_prev_w(size.width as f32);
+            ui.set_view_prev_h(size.height as f32);
+            ui.set_view_fade(false);
+            if scripted {
+                ui.set_view_fade(true);
+            } else {
+                // A frame later, so the fade starts from fully shown.
+                clock.fade.start(
+                    slint::TimerMode::SingleShot,
+                    Duration::from_millis(16),
+                    || with_state(|ui, _| ui.set_view_fade(true)),
+                );
+            }
+        }
+        *last = Some((p.clone(), img.clone()));
+    }
+    // The slide timer.
+    let key = (show.epoch, path.clone());
+    let interval = Duration::from_secs(u64::from(show.interval));
+    let armed = clock.armed.borrow().clone();
+    if show.paused {
+        if armed.is_some() {
+            let ran = clock
+                .armed_at
+                .get()
+                .map_or(0.0, |t| t.elapsed().as_secs_f32() / interval.as_secs_f32());
+            clock.frozen.set(ran.clamp(0.0, 1.0));
+            clock.slide.stop();
+            *clock.armed.borrow_mut() = None;
+        }
+    } else if armed.as_ref() != Some(&key) {
+        clock.slide.stop();
+        *clock.armed.borrow_mut() = None;
+        if painted {
+            clock
+                .slide
+                .start(slint::TimerMode::SingleShot, interval, || {
+                    with_state(|ui, st| show_timer_fired(&ui, st))
+                });
+            *clock.armed.borrow_mut() = Some(key);
+            clock.armed_at.set(Some(std::time::Instant::now()));
+            clock.arms.set(clock.arms.get().wrapping_add(1));
+            clock.frozen.set(0.0);
+        }
+    }
+    ui.set_view_show_epoch(clock.arms.get());
+    ui.set_view_show_armed(clock.armed.borrow().is_some());
+    ui.set_view_show_frozen(clock.frozen.get());
+    // Decode the next still while this one shows.
+    if painted {
+        if let Some(next) = v.show_next() {
+            let next = ctl.dir.join(&v.items[next]);
+            let have = pics.pre.as_ref().is_some_and(|p| p.0 == next);
+            if next != path && !have && pics.pre_pending.as_ref() != Some(&next) {
+                pics.pre_pending = Some(next.clone());
+                start_decode(DecodeJob::Pre {
+                    gen: pics.gen,
+                    path: next,
+                });
+            }
+        }
+    }
 }
 
 /// How many rows to build on the UI thread before yielding. Scripted
@@ -7742,6 +8129,43 @@ fn copy_paths(ui: &AppWindow, st: &Shared, paths: Vec<PathBuf>) {
         let (tone, text) = clipboard::paths_toast(&out, n);
         show_toast(ui, st, tone, text, Vec::new(), false, "");
     };
+    copy_text(ui, st, text, land);
+}
+
+/// [Copy] under a revealed LOCATION: the coordinates as text.
+fn copy_location(ui: &AppWindow, st: &Shared) {
+    let text = {
+        let s = st.borrow();
+        let Some(v) = s.ctl.viewer.as_ref().filter(|v| v.location_shown) else {
+            return;
+        };
+        let path = s.ctl.dir.join(v.current());
+        let pics = s.pics.borrow();
+        let Some(loc) = pics
+            .photo
+            .as_ref()
+            .filter(|(p, _)| *p == path)
+            .and_then(|(_, photo)| photo.location.clone())
+        else {
+            return;
+        };
+        loc.coords()
+    };
+    let land = |ui: &AppWindow, st: &Shared, out: crate::clipboard::Outcome| {
+        let (tone, text) = crate::clipboard::location_toast(&out);
+        show_toast(ui, st, tone, text, Vec::new(), false, "");
+    };
+    copy_text(ui, st, text, land);
+}
+
+/// Hand `text` to a clipboard helper on a worker; `land` says how it went.
+fn copy_text(
+    ui: &AppWindow,
+    st: &Shared,
+    text: String,
+    land: impl FnOnce(&AppWindow, &Shared, crate::clipboard::Outcome) + Send + 'static,
+) {
+    use crate::clipboard;
     if SCRIPTED.with(|s| s.get()) {
         let (installed, session) = CLIP_FAKE.with(|c| c.borrow().clone());
         let fake = clipboard::Fake {
@@ -9510,6 +9934,79 @@ mod tests {
     }
 
     #[test]
+    fn s_runs_a_slideshow_and_esc_leaves_it_before_the_viewer() {
+        let mut c = setup("show-keys");
+        fs::write(c.dir.join("c.mp4"), b"v").unwrap();
+        fs::write(c.dir.join("d.jpg"), b"d").unwrap();
+        c.reload().unwrap();
+        select(&mut c, "a.jpg");
+        c.key(keys::RETURN, false, false);
+        assert_eq!(c.key("s", false, false), Action::Redraw);
+        let v = c.viewer.as_ref().unwrap();
+        assert!(v.show.is_some());
+        assert_eq!(v.show_counter(), "1 / 3", "the clip isn't counted");
+        // The pointer brings the pill up; its idle time puts it away.
+        assert_eq!(c.viewer_wake(), Action::Redraw);
+        assert_eq!(c.viewer_wake(), Action::None);
+        assert_eq!(c.show_idle(false), Action::Redraw);
+        assert_eq!(c.viewer_show("picker"), Action::Redraw);
+        assert_eq!(c.viewer_show("15"), Action::Redraw);
+        assert_eq!(
+            c.viewer.as_ref().unwrap().show.as_ref().unwrap().interval,
+            15
+        );
+        // b.jpg is deleted before its turn: the timer skips it.
+        fs::remove_file(c.dir.join("b.jpg")).unwrap();
+        assert_eq!(c.show_tick(), crate::slideshow::Tick::Next);
+        assert_eq!(c.viewer.as_ref().unwrap().current(), "d.jpg");
+        assert_eq!(c.show_tick(), crate::slideshow::Tick::Ended);
+        assert!(c.viewer.as_ref().unwrap().show_ended);
+        assert_eq!(c.viewer_show("restart"), Action::Redraw);
+        assert_eq!(c.viewer.as_ref().unwrap().current(), "a.jpg");
+        // Esc once: out of the show, still in the viewer. Twice: browser.
+        assert_eq!(c.key(keys::ESCAPE, false, false), Action::Redraw);
+        assert!(c.viewer.as_ref().is_some_and(|v| v.show.is_none()));
+        assert_eq!(c.key(keys::ESCAPE, false, false), Action::Redraw);
+        assert!(c.viewer.is_none());
+        assert_eq!(c.listing.cursor(), Some(&OsString::from("a.jpg")));
+    }
+
+    #[test]
+    fn navigating_away_ends_the_slideshow_with_the_viewer() {
+        let mut c = setup("show-nav");
+        select(&mut c, "a.jpg");
+        c.key(keys::RETURN, false, false);
+        c.key("s", false, false);
+        assert!(c.viewer.as_ref().unwrap().show.is_some());
+        let next = c.ticket(c.dir.join("raw-exports"), ReadKind::Navigate);
+        c.land(next.perform());
+        assert!(
+            c.viewer.is_none(),
+            "a new folder closes the viewer and its show"
+        );
+        assert_eq!(c.show_tick(), crate::slideshow::Tick::Idle);
+    }
+
+    #[test]
+    fn location_stays_hidden_until_the_eye_is_clicked() {
+        let mut c = setup("show-loc");
+        select(&mut c, "a.jpg");
+        c.key(keys::RETURN, false, false);
+        assert!(!c.viewer.as_ref().unwrap().location_shown);
+        assert_eq!(c.reveal_location(), Action::Redraw);
+        assert_eq!(c.reveal_location(), Action::None);
+        c.key("l", false, false);
+        assert!(
+            c.viewer.as_ref().unwrap().location_shown,
+            "until the viewer closes"
+        );
+        c.close_viewer();
+        select(&mut c, "a.jpg");
+        c.key(keys::RETURN, false, false);
+        assert!(!c.viewer.as_ref().unwrap().location_shown, "hidden again");
+    }
+
+    #[test]
     fn filmstrip_tiles_jump_to_their_item() {
         let mut c = setup("viewer-strip");
         select(&mut c, "a.jpg");
@@ -9548,7 +10045,7 @@ mod tests {
         use crate::picture::{full, tile, Why};
         let dir = std::env::temp_dir().join(format!("robin-decode-{}", std::process::id()));
         crate::thumbs::write_fixture_stills(&dir).unwrap();
-        let img = full(&dir.join("dune-sunset-0412.jpg")).unwrap();
+        let (img, _) = full(&dir.join("dune-sunset-0412.jpg")).unwrap();
         assert_eq!(img.dimensions(), (320, 180));
         let small = tile(&dir.join("speeder-frame.png"), 144, None).unwrap();
         assert_eq!(small.dimensions(), (144, 81));

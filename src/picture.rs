@@ -64,13 +64,16 @@ fn limits() -> image::Limits {
     l
 }
 
-/// Decode the whole picture at `path`, within [`limits`].
-pub fn full(path: &Path) -> Result<RgbaImage, Why> {
+/// Decode the whole picture at `path`, within [`limits`], turned upright
+/// by its EXIF orientation, with what its EXIF says for the info panel.
+pub fn full(path: &Path) -> Result<(RgbaImage, crate::photo::Photo), Why> {
     if crate::viewer::media(path) == Some(crate::viewer::Media::Video) {
         return Err(Why::Video);
     }
     let file = open_regular(path)?;
-    decode_reader(BufReader::new(file), None)
+    let img = decode_reader(BufReader::new(file), None)?;
+    let photo = crate::photo::read(path);
+    Ok((crate::photo::upright(img, photo.orientation), photo))
 }
 
 /// A tile-sized picture (longest side `side`), never decoded at full
@@ -88,10 +91,14 @@ pub fn tile(path: &Path, side: u32, cache: Option<&Path>) -> Result<RgbaImage, W
     let mut magic = [0u8; 3];
     let is_jpeg = file.read_exact(&mut magic).is_ok() && magic == [0xff, 0xd8, 0xff];
     file.seek(SeekFrom::Start(0)).map_err(|_| Why::Unreadable)?;
-    if is_jpeg {
-        return scaled_jpeg(file, side);
-    }
-    decode_reader(file, Some(side))
+    let img = if is_jpeg {
+        scaled_jpeg(file, side)?
+    } else {
+        decode_reader(file, Some(side))?
+    };
+    // Cached thumbnails are stored upright already; the source isn't.
+    let orientation = crate::photo::read(path).orientation;
+    Ok(crate::photo::upright(img, orientation))
 }
 
 /// The freedesktop thumbnail for `path`, if one is already on disk
@@ -332,11 +339,55 @@ mod tests {
     }
 
     #[test]
+    fn sideways_phone_photos_come_up_upright_in_the_viewer_and_tiles() {
+        use crate::photo::fixture::{jpeg_with, plain_jpeg, Exif};
+        let dir = tmp("orient");
+        // Stored 64x32 with red on the left; orientation 6 asks for a
+        // quarter turn clockwise, so upright it is 32x64, red on top.
+        let path = dir.join("sideways.jpg");
+        let exif = Exif {
+            orientation: Some(6),
+            ..Exif::phone()
+        };
+        std::fs::write(&path, jpeg_with(&plain_jpeg(64, 32), &exif)).unwrap();
+        let (img, photo) = full(&path).unwrap();
+        assert_eq!(photo.orientation, 6);
+        assert_eq!(img.dimensions(), (32, 64));
+        let top = img.get_pixel(16, 2).0;
+        let bottom = img.get_pixel(16, 61).0;
+        assert!(top[0] > 200 && bottom[2] > 200, "{top:?} {bottom:?}");
+        let t = tile(&path, 16, None).unwrap();
+        assert_eq!(t.dimensions(), (8, 16), "tiles turn too");
+        assert!(t.get_pixel(4, 0).0[0] > 150);
+        // A cached thumbnail is already upright and used as it is.
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broken_exif_never_stops_a_picture_from_showing() {
+        use crate::photo::fixture::plain_jpeg;
+        let dir = tmp("badexif");
+        let jpeg = plain_jpeg(20, 10);
+        // An APP1 "Exif" segment whose TIFF data is garbage.
+        let mut bad = jpeg[..2].to_vec();
+        bad.extend_from_slice(&[0xff, 0xe1, 0x00, 0x10]);
+        bad.extend_from_slice(b"Exif\0\0II*\0\xff\xff\xff\x7f");
+        bad.extend_from_slice(&jpeg[2..]);
+        let path = dir.join("bad.jpg");
+        std::fs::write(&path, &bad).unwrap();
+        let (img, photo) = full(&path).unwrap();
+        assert_eq!(img.dimensions(), (20, 10));
+        assert_eq!(photo, crate::photo::Photo::default());
+        assert_eq!(tile(&path, 10, None).unwrap().dimensions(), (10, 5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn cmyk_jpeg_tiles_match_the_full_picture() {
         let dir = tmp("cmyk");
         let path = dir.join("print.jpg");
         std::fs::write(&path, include_bytes!("testdata/cmyk.jpg")).unwrap();
-        let full = full(&path).unwrap();
+        let full = full(&path).unwrap().0;
         let tile = tile(&path, 64, None).unwrap();
         assert_eq!(tile.dimensions(), (64, 48));
         // Left half blue, right half red, in both.

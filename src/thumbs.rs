@@ -190,7 +190,9 @@ pub fn store_rgba(
 pub fn store_image_file(req: &ThumbRequest<'_>) -> Result<Thumbnail> {
     let image = image::open(req.source)
         .map_err(|e| Error::Message(format!("{}: {e}", req.source.display())))?;
-    let rgba = image.to_rgba8();
+    // Stored upright, as the thumbnail spec expects of every writer.
+    let orientation = crate::photo::read(req.source).orientation;
+    let rgba = crate::photo::upright(image.to_rgba8(), orientation);
     store_rgba(req, rgba.as_raw(), rgba.width(), rgba.height())
 }
 

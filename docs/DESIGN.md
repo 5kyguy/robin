@@ -315,15 +315,28 @@ Pasting or dropping a folder onto a folder of the same name offers to merge it i
   - Space toggles play. Resume prompt: if the saved position is between 5s and duration − 3s, show a toast "Resume at 02:14?" (Viewer.qml line 1305 logic).
 - **Metadata panel** (`I`, ViewerInfoPanel): 300 wide, docked right with 16 inset, radius `r-lg`, fill `bg@92%`, padding 16.
   - Filename `t-title`, then path `t-small` `muted`.
-  - Sections in `t-label`: FILE (size, type, dimensions, modified), CAMERA (make/model, lens, ISO, f, shutter, focal), LOCATION (coordinates and a [Copy] link), VIDEO (codec, fps, bitrate, audio).
-  - Key/value rows are 20 tall with key `muted` and value `text`, aligned right.
+  - Sections in `t-label`, in this order: FILE (size, type, dimensions, modified), CAMERA, LOCATION, VIDEO (codec, fps, bitrate, audio).
+  - CAMERA rows, read from EXIF: Camera (make and model, without the make repeated), Lens, Exposure `1/250 s · f/4 · ISO 400`, Focal `50 mm`, plus ` (75 mm equiv.)` only when the 35mm figure differs, Flash (only when it fired), and Taken (DateTimeOriginal, `2026-10-30 15:41`). FILE keeps Modified.
+  - A missing field drops its row, and a section with no rows is left out. "—" never appears.
+  - LOCATION starts hidden as one row, "This photo has a location", with the eye `󰈈` (U+F0208) at the right. Clicking the row reveals Coordinates (`23.0225° N, 72.5714° E`), Altitude (`53 m`, or `12 m below sea level`) and a [Copy] link that copies the coordinates ("Copied location" toast). It stays revealed for every photo until the viewer closes. There is no map and no network call. GPS at exactly 0,0 or out of range counts as no location.
+  - Keys are 80 wide in this panel so the exposure line fits. Key/value rows are 20 tall with key `muted` and value `text`, aligned right.
+  - Narrow windows: docked from 720px, floating below, and the facts scroll.
   - It slides in from 24px over 180ms.
-- **Slideshow** (`S`): chrome hides, and each slide crossfades over 400ms (a longer, slideshow-only crossfade; 120ms under reduced motion is replaced by a cut). The interval is 5s and can be set from 2 to 30s. A 2px `accent` progress hairline runs along the bottom edge. Space pauses.
+- **Orientation:** EXIF Orientation is applied in the viewer and when making thumbnails. EXIF is read on the decode worker from the first 512 KiB of the file (kamadak-exif), and a broken header never stops the picture from showing.
+- **Slideshow** (`S`, or the top-bar `󰐊` on an image): starts from the current image and walks the folder's images in sort order. Videos and pictures the viewer can't decode (HEIC) are skipped, and the counter counts images only. Files that vanish mid-show are skipped. Changing folder or closing the viewer ends it.
+  - Chrome, filmstrip and info panel hide while it runs, and come back as they were when it stops (a panel toggled with `I`/`F` during the show stays as toggled).
+  - Each slide crossfades over 400ms (a cut under reduced motion). The interval timer starts once the image is painted, and the next image is decoded ahead so a slow decode doesn't stretch the interval.
+  - A 2px `accent` progress hairline runs along the bottom edge.
+  - Moving the pointer shows a control pill where the toolbar sits, `min(360, window − 32)` wide: prev `󰁍`, play/pause `󰐊`/`󰏤`, next `󰁔`, an interval chip `5s` (popover above it with 2 3 5 10 15 30, default 5s), loop `󰑖` (off by default) and stop `󰓛`. It hides after 2500ms without movement, but stays while the popover is open.
+  - Space pauses: the hairline freezes in `muted` and a "Paused" chip shows for 800ms in the zoom-chip spot. Resuming starts a full interval. Arrows, `h/l` and `Home/End` step and restart the timer. Zoom, rotate, `I` and `F` pause the show.
+  - The first `Esc` (or `q`/`s`) stops the slideshow and stays in the viewer; the second `Esc` goes back to the browser.
+  - With loop off, the show stops on the last image with chrome showing, and a viewer toast reads "End of slideshow" with [Restart] (from the folder's first image, same interval and loop) for 8s.
+  - Not in scope: shuffle, transition picker, Ken Burns, subfolders, video, keeping the screen awake.
 - **Keyboard map** (ViewerKeys.qml):
   - `←/→` or `h/l`: prev/next. `Home/End`: first/last.
   - `+ - 0 1`: zoom. `r` / `R`: rotate cw/ccw. `f`: filmstrip. `i`: info. `s`: slideshow.
   - Space: play/pause, or next in images. `,`/`.`: frame step. `j/k`: seek ∓5s. `m`: mute.
-  - `Del` / `Shift+Del`: same dialogs as section 4. `Ctrl+C`: copy image. `Enter` / `F11`: fullscreen. `?`: help. `Esc`/`q`: back to the browser.
+  - `Del` / `Shift+Del`: same dialogs as section 4. `Ctrl+C`: copy image. `Enter` / `F11`: fullscreen. `?`: help. `Esc`/`q`: back to the browser (a running slideshow stops first).
 - **Browser↔viewer transition:** opening runs a shared-element zoom. The thumbnail rect animates to the fitted image rect with the spring, the canvas fades in over 180ms (enter curve), and the chrome fades in 60ms later. Closing reverses this to the current item's tile (scrolling it into view first) with the 120ms exit, and the selection lands on the last viewed item. Under reduced motion it is a 120ms crossfade.
 
 ## 6. Statistics view (sidebar "Statistics", or `Ctrl+I`)
@@ -412,8 +425,8 @@ Things that never animate: scrolling content, list sorting (it cuts), and typing
 23. settings for each category
 24. viewer-image with chrome, viewer-image with chrome hidden, and viewer-zoom-400 with minimap
 25. viewer-video transport, scrub-hover, and resume toast
-26. viewer-info-panel
-27. viewer-slideshow
+26. viewer-info-panel (Canon EXIF, LOCATION hidden), viewer-info-exif and viewer-info-location-shown side by side, viewer-info-exif-partial (phone photo with no lens, shown upright from Orientation 6), viewer-info-no-exif (PNG: FILE only), and viewer-info-exif-480 at 480×800 (mock and real)
+27. viewer-slideshow (running, hairline), viewer-slideshow-controls (pill), viewer-slideshow-paused (muted hairline and Paused chip), viewer-slideshow-interval (popover open), viewer-slideshow-end (end toast with chrome back), and slideshow-controls-480 at 480×800 (mock and real)
 28. stats-overview, stats-treemap-drilled, and stats-empty-trash-confirm
 29. reduce-motion has no visual delta and only needs a sanity check of one frame
 30. theme-black for frames 1, 3, 24, and 28
