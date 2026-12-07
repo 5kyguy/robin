@@ -130,6 +130,8 @@ pub enum Action {
     /// Start a program detached, e.g. xdg-open from the viewer's
     /// open-with.
     Launch(Vec<OsString>),
+    /// The file menu's Open with…: pick an installed app for this file.
+    ChooseApp(PathBuf),
     /// Tell the playing video or audio file to do something.
     Player(crate::player::Cmd),
     /// Enter or leave fullscreen (Enter, F11, the transport's button).
@@ -657,6 +659,8 @@ pub enum Landed {
     /// The read failed; the open folder and listing are kept.
     Failed(Error),
 }
+
+pub mod open_with;
 
 pub mod keys {
     pub const DELETE: &str = "\u{7f}";
@@ -2357,10 +2361,7 @@ impl Controller {
         self.file_menu = None;
         match act {
             FileAct::Open => self.open_item(&target),
-            FileAct::OpenWith => Action::Launch(crate::delegate::argv(
-                crate::delegate::Handoff::Default,
-                &self.dir.join(&target),
-            )),
+            FileAct::OpenWith => Action::ChooseApp(self.dir.join(&target)),
             FileAct::Cut => {
                 self.clip.cut(&self.dir, self.names());
                 Action::Redraw
@@ -2393,12 +2394,17 @@ impl Controller {
             return Action::Navigate(path);
         }
         match self.open_viewer(name) {
-            Action::None => Action::Launch(crate::delegate::argv(
-                crate::delegate::Handoff::Default,
-                &path,
-            )),
+            Action::None => Action::Launch(self.default_argv(&path)),
             a => a,
         }
+    }
+
+    /// How a double-click hands a file to another app: Robin's own
+    /// default for its type if one is saved (and installed), else the
+    /// desktop's opener.
+    fn default_argv(&self, path: &Path) -> Vec<OsString> {
+        crate::apps::saved_default_argv(&self.env.apps, path)
+            .unwrap_or_else(|| crate::delegate::argv(crate::delegate::Handoff::Default, path))
     }
 
     /// Why the selection can't be renamed here, if it can't.
@@ -2892,6 +2898,8 @@ struct State {
     /// (or reads from) the drive.
     running: Option<Job>,
     dev: Devices,
+    /// The Open with… dialog, while it is open.
+    open_with: Option<open_with::OpenWith>,
     /// The item whose name the rename field was last filled with, so
     /// a redraw doesn't overwrite what is being typed.
     rename_shown: RefCell<Option<OsString>>,
@@ -5049,6 +5057,7 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
             backend: launch.devices,
             ..Default::default()
         },
+        open_with: None,
         rename_shown: RefCell::new(None),
     }));
     {
@@ -5466,6 +5475,48 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
     ui.on_place_menu(move |index, x, y| {
         if let Some(ui) = w2.upgrade() {
             open_device_menu(&ui, &st2, index.max(0) as usize, x, y);
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_ow_search(move |text| {
+        if let Some(ui) = w2.upgrade() {
+            open_with::search(&ui, &st2, text.as_str());
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_ow_pick(move |line| {
+        if let Some(ui) = w2.upgrade() {
+            open_with::pick(&ui, &st2, line.max(0) as usize);
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_ow_activate(move |line| {
+        if let Some(ui) = w2.upgrade() {
+            open_with::activate(&ui, &st2, line.max(0) as usize);
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_ow_move(move |delta| {
+        if let Some(ui) = w2.upgrade() {
+            open_with::step(&ui, &st2, delta);
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_ow_confirm(move || {
+        if let Some(ui) = w2.upgrade() {
+            open_with::confirm(&ui, &st2);
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_ow_cancel(move || {
+        if let Some(ui) = w2.upgrade() {
+            open_with::cancel(&ui, &st2);
+        }
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    ui.on_ow_toggle_always(move || {
+        if let Some(ui) = w2.upgrade() {
+            open_with::toggle_always(&ui, &st2);
         }
     });
     let (w2, st2) = (ui.as_weak(), state.clone());
@@ -6503,28 +6554,31 @@ fn decode_landed(ui: &AppWindow, st: &Shared, done: DecodeDone) {
 /// reaps it so it never lingers as a zombie. Renders and tests record
 /// the argv instead of running anything.
 fn launch(ui: &AppWindow, st: &Shared, argv: Vec<OsString>) {
+    let name = argv.first().map(|p| p.to_string_lossy().into_owned());
+    if let Err(e) = spawn_argv(argv) {
+        let text = format!("Couldn't start {}: {e}", name.unwrap_or_default());
+        show_toast(ui, st, "", text, Vec::new(), false, "");
+    }
+}
+
+/// Start `argv` detached, no shell. Renders and tests record it instead.
+fn spawn_argv(argv: Vec<OsString>) -> std::io::Result<()> {
     if SCRIPTED.with(|s| s.get()) {
         LAUNCHED.with(|l| l.borrow_mut().push(argv));
-        return;
+        return Ok(());
     }
     use std::process::{Command, Stdio};
     let Some((program, args)) = argv.split_first() else {
-        return;
+        return Err(std::io::Error::other("nothing to run"));
     };
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    match own_session(&mut cmd).spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-        }
-        Err(e) => {
-            let text = format!("Couldn't start {}: {e}", program.to_string_lossy());
-            show_toast(ui, st, "", text, Vec::new(), false, "");
-        }
-    }
+    let mut child = own_session(&mut cmd).spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Run `cmd` in a session of its own, so closing Robin's terminal (or
@@ -6540,6 +6594,36 @@ fn own_session(cmd: &mut std::process::Command) -> &mut std::process::Command {
             Ok(())
         })
     }
+}
+
+/// Renders and tests: the open Open with… dialog, if any.
+pub fn open_with_probe() -> Option<open_with::Probe> {
+    let mut out = None;
+    with_state(|_, st| out = open_with::probe(&st.borrow()));
+    out
+}
+
+/// Renders: type `query` into the Open with… search field.
+pub fn open_with_type(query: &str) {
+    with_state(|ui, st| {
+        ui.set_ow_query(query.into());
+        open_with::search(&ui, st, query);
+    });
+}
+
+/// Renders: Up (-1) or Down (1) in the Open with… dialog.
+pub fn open_with_step(delta: i32) {
+    with_state(|ui, st| open_with::step(&ui, st, delta));
+}
+
+/// Renders: tick "Always use for …".
+pub fn open_with_always() {
+    with_state(|ui, st| open_with::toggle_always(&ui, st));
+}
+
+/// Renders: [Open].
+pub fn open_with_confirm() {
+    with_state(|ui, st| open_with::confirm(&ui, st));
 }
 
 /// What the render harness was asked to launch, oldest first.
@@ -7933,6 +8017,12 @@ fn redraw(ui: &AppWindow, s: &State) {
                 }
             }
         }
+        None if s.open_with.is_some() => {
+            if let Some(ow) = &s.open_with {
+                open_with::sync(ui, ow);
+            }
+            ui.set_overlay("open-with-live".into());
+        }
         None if s.dev.unlock.is_some() => {
             if let Some(u) = &s.dev.unlock {
                 ui.set_unlock_name(u.name.as_str().into());
@@ -8252,6 +8342,7 @@ fn apply(ui: &AppWindow, st: &Shared, action: Action) {
             }
         }
         Action::Launch(argv) => launch(ui, st, argv),
+        Action::ChooseApp(path) => open_with::begin(ui, st, path),
         Action::Player(cmd) => play_cmd(ui, st, cmd),
         Action::Fullscreen => {
             let full = !ui.window().is_fullscreen();
@@ -9112,6 +9203,7 @@ mod tests {
             home_trash: root.join("trash"),
             config_home: None,
             cache_home: None,
+            apps: Default::default(),
         };
         let mut c = Controller::new(dir, env);
         c.reload().unwrap();
@@ -12411,6 +12503,80 @@ mod tests {
         let _ = fs::remove_dir_all(c.env.home.unwrap());
     }
 
+    /// A private data and config folder inside the test's home, with a
+    /// PDF reader that lists its type, and a system default naming
+    /// another app.
+    fn seed_apps(c: &mut Controller) -> PathBuf {
+        let root = c.env.home.clone().unwrap();
+        let share = root.join("share");
+        fs::create_dir_all(share.join("applications")).unwrap();
+        fs::create_dir_all(share.join("mime")).unwrap();
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(share.join("mime/globs2"), "50:application/pdf:*.pdf\n").unwrap();
+        for (id, name) in [("reader", "Reader"), ("other", "Other")] {
+            fs::write(
+                share.join(format!("applications/{id}.desktop")),
+                format!("[Desktop Entry]\nType=Application\nName={name}\nExec={id} %F\nMimeType=application/pdf;\n"),
+            )
+            .unwrap();
+        }
+        let list = root.join("config/mimeapps.list");
+        fs::write(
+            &list,
+            "[Default Applications]\napplication/pdf=other.desktop;\n",
+        )
+        .unwrap();
+        c.env.apps = crate::apps::AppDirs {
+            data_home: Some(share),
+            config_home: Some(root.join("config")),
+            ..Default::default()
+        };
+        fs::write(c.dir.join("doc.pdf"), b"%PDF").unwrap();
+        c.reload().unwrap();
+        list
+    }
+
+    #[test]
+    fn opening_a_file_uses_robins_saved_default_over_the_system_one() {
+        let mut c = setup("open-default");
+        let list = seed_apps(&mut c);
+        let before = fs::read(&list).unwrap();
+        let pdf: OsString = "doc.pdf".into();
+        let xdg = Action::Launch(vec!["xdg-open".into(), c.dir.join("doc.pdf").into()]);
+        assert_eq!(
+            c.open_item(&pdf),
+            xdg,
+            "nothing saved: the desktop's opener"
+        );
+        crate::apps::save_default(&c.env.apps, "application/pdf", "reader.desktop").unwrap();
+        assert_eq!(
+            c.open_item(&pdf),
+            Action::Launch(vec!["reader".into(), c.dir.join("doc.pdf").into()]),
+            "Robin's own setting wins over mimeapps.list"
+        );
+        assert_eq!(
+            fs::read(&list).unwrap(),
+            before,
+            "the desktop's file is untouched"
+        );
+        // An app that has since been uninstalled falls back.
+        crate::apps::save_default(&c.env.apps, "application/pdf", "gone.desktop").unwrap();
+        assert_eq!(c.open_item(&pdf), xdg);
+        let _ = fs::remove_dir_all(c.env.home.unwrap());
+    }
+
+    #[test]
+    fn a_failed_launch_names_the_file_the_app_and_the_reason() {
+        let err = spawn_argv(vec!["/nonexistent/robin-open-with-test".into()]).unwrap_err();
+        let why = open_with::reason(&err);
+        assert_eq!(why, "No such file or directory");
+        assert_eq!(
+            open_with::failed_text("IMG_0412.jpg", "GIMP", &why),
+            "Couldn't open IMG_0412.jpg with GIMP: No such file or directory"
+        );
+        assert!(spawn_argv(Vec::new()).is_err());
+    }
+
     #[test]
     fn menu_lines_do_what_their_shortcuts_do() {
         use crate::menus::FileAct;
@@ -12435,7 +12601,8 @@ mod tests {
         let (with, _) = menu_line(&c, FileAct::OpenWith);
         assert_eq!(
             c.file_menu_pick(with),
-            Action::Launch(vec!["xdg-open".into(), c.dir.join("a.jpg").into()])
+            Action::ChooseApp(c.dir.join("a.jpg")),
+            "Open with… asks which app, instead of handing over to xdg-open"
         );
         c.open_file_menu(view_index(&c, "raw-exports"), 0.0, 0.0);
         assert!(
