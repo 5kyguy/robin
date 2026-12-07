@@ -303,6 +303,7 @@ Pasting or dropping a folder onto a folder of the same name offers to merge it i
   - Bottom toolbar: 46 tall, centred. Prev, next, zoom −/fit/1:1/+, rotate, favourite, delete, and open-with.
   - Filmstrip: tiles 72×48, gap 4, padding 6, radius 3. Non-current tiles are at 62% opacity and the current tile gets a 2px `accent` ring. It sits 16 above the toolbar and auto-centres on the current item (ViewerFilmstrip `preferredHighlight`). `F` toggles it.
   - **Auto-hide:** chrome fades out after 2500ms of no pointer movement (220ms out-quad, Viewer.qml line 1567) and returns on any move or key. The cursor hides with it.
+  - Chrome stays up when a video is paused or for audio; while a video plays it hides like a zoomed image.
 - **Zoom and pan:**
   - Wheel or `+`/`-` zoom by ×1.25 around the cursor, between fit and 16×. `0` fits and `1` shows 100%.
   - Double-click toggles fit and 100% at the point clicked. Each zoom step animates with the spring.
@@ -313,6 +314,8 @@ Pasting or dropping a folder onto a folder of the same name offers to merge it i
   - Height 46, panel width = window − 120.
   - Contents: play `󰐊`/`󰏤`, time `t-small` `01:12 / 04:30`, a scrub track (3px, or 5px when lifted on hover over 100ms, track `text@20%`, played `accent`, 12px knob in `text` with a 2px `accent` ring), a hover time tooltip, volume `󰕾` with a slider popover, speed chip `1.0×`, loop, subtitles `󰨖`, and fullscreen.
   - Space toggles play. Resume prompt: if the saved position is between 5s and duration − 3s, show a toast "Resume at 02:14?" (Viewer.qml line 1305 logic).
+- **Audio:** an audio file plays in the viewer with the same transport. In place of a picture it shows the music glyph `󰎆` with the file name under it.
+- **Open in default player** is a secondary open-with only. Video and audio play in Robin. [Open in default player] is the top bar's open-with `󰏌` while a file plays, and the way out when Robin can't play it.
 - **Metadata panel** (`I`, ViewerInfoPanel): 300 wide, docked right with 16 inset, radius `r-lg`, fill `bg@92%`, padding 16.
   - Filename `t-title`, then path `t-small` `muted`.
   - Sections in `t-label`: FILE (size, type, dimensions, modified), CAMERA (make/model, lens, ISO, f, shutter, focal), LOCATION (coordinates and a [Copy] link), VIDEO (codec, fps, bitrate, audio).
