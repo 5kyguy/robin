@@ -1,6 +1,6 @@
 # Maintainer: sky <5kyguy@users.noreply.github.com>
 pkgname=robin
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="File manager and media viewer for the R2-D2 desktop"
 arch=('x86_64')
