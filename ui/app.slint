@@ -1288,17 +1288,44 @@ component HeaderCell inherits Rectangle {
 export component AppWindow inherits Window {
     property <length> row-h: compact ? 24px : 30px;
     in property <bool> harness: true;
-    in property <color> bg: #061216;
-    in property <color> surface: #0e1e26;
-    in property <color> text: #e7fbff;
-    in property <color> muted: #7ec8d4;
-    in property <color> accent: #00e5ff;
-    in property <color> on-accent: #042028;
-    in property <color> line: #1e6a78;
-    in property <color> danger: #ff2a4a;
-    in property <color> on-danger: #fff5f6;
-    in property <color> warning: #ffb000;
-    in property <color> on-warning: #1a1200;
+    // The colours come from Rust (`apply_theme` sets the `-in` ones). The
+    // plain-named mirrors crossfade to them over 120ms, so a live theme
+    // reload fades in; while `harness` is set the duration is 0 and
+    // `apply_theme` reads each mirror once, so renders and startup jump
+    // straight to the target instead of catching a fade at its start.
+    in property <color> bg-in: #061216;
+    in property <color> surface-in: #0e1e26;
+    in property <color> text-in: #e7fbff;
+    in property <color> muted-in: #7ec8d4;
+    in property <color> accent-in: #00e5ff;
+    in property <color> on-accent-in: #042028;
+    in property <color> line-in: #1e6a78;
+    in property <color> danger-in: #ff2a4a;
+    in property <color> on-danger-in: #fff5f6;
+    in property <color> warning-in: #ffb000;
+    in property <color> on-warning-in: #1a1200;
+    out property <color> bg: root.bg-in;
+    out property <color> surface: root.surface-in;
+    out property <color> text: root.text-in;
+    out property <color> muted: root.muted-in;
+    out property <color> accent: root.accent-in;
+    out property <color> on-accent: root.on-accent-in;
+    out property <color> line: root.line-in;
+    out property <color> danger: root.danger-in;
+    out property <color> on-danger: root.on-danger-in;
+    out property <color> warning: root.warning-in;
+    out property <color> on-warning: root.on-warning-in;
+    animate bg { duration: root.harness ? 0ms : 120ms; }
+    animate surface { duration: root.harness ? 0ms : 120ms; }
+    animate text { duration: root.harness ? 0ms : 120ms; }
+    animate muted { duration: root.harness ? 0ms : 120ms; }
+    animate accent { duration: root.harness ? 0ms : 120ms; }
+    animate on-accent { duration: root.harness ? 0ms : 120ms; }
+    animate line { duration: root.harness ? 0ms : 120ms; }
+    animate danger { duration: root.harness ? 0ms : 120ms; }
+    animate on-danger { duration: root.harness ? 0ms : 120ms; }
+    animate warning { duration: root.harness ? 0ms : 120ms; }
+    animate on-warning { duration: root.harness ? 0ms : 120ms; }
     in property <string> label: "Robin";
     in property <bool> compact: false;
     in property <bool> grid: false;

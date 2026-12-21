@@ -3642,6 +3642,14 @@ struct State {
     fallback: Option<crate::watch::Fallback>,
     debounce: crate::model::Debounce,
     watch_timer: slint::Timer,
+    /// The theme now on the window; compared against the document on
+    /// every reload so an unchanged theme never restarts the crossfade.
+    theme: crate::theme::Theme,
+    /// Live theme follow: the watch on R2-D2's state directory, where
+    /// `theme.json` lands when a live config sync selects a theme.
+    theme_watch: Option<crate::watch::Watch>,
+    /// Next slow reread of the theme document when it can't be watched.
+    theme_poll: std::time::Instant,
     /// The last reread error shown, so it isn't repeated every tick.
     read_error: Option<String>,
     /// Paths another app dropped on the window, each with the folder that
@@ -5868,14 +5876,15 @@ pub struct Launch {
 }
 
 impl Launch {
-    /// The interactive app: the system's home and trash, cyan, comfortable.
+    /// The interactive app: the system's home and trash, the desktop's
+    /// theme (cyan when R2-D2's state directory has none), comfortable.
     pub fn system(dir: PathBuf) -> Self {
         let env = Env::from_system();
         Self {
             prefs: crate::prefs::ViewPrefs::path(env.config_dir()),
             dir,
             env,
-            theme: crate::theme::Theme::cyan(),
+            theme: crate::theme::load_user_or_default(),
             compact: false,
             clock: None,
             mounts: std::sync::Arc::new(crate::mounts::SystemMounts),
@@ -5900,17 +5909,33 @@ pub fn run(dir: PathBuf) -> Result<i32> {
 }
 
 pub fn apply_theme(ui: &AppWindow, theme: &crate::theme::Theme) {
-    ui.set_bg(theme.bg.to_slint());
-    ui.set_surface(theme.surface.to_slint());
-    ui.set_text(theme.text.to_slint());
-    ui.set_muted(theme.muted.to_slint());
-    ui.set_accent(theme.accent.to_slint());
-    ui.set_on_accent(theme.on_accent.to_slint());
-    ui.set_line(theme.line.to_slint());
-    ui.set_danger(theme.danger.to_slint());
-    ui.set_on_danger(theme.on_danger.to_slint());
-    ui.set_warning(theme.warning.to_slint());
-    ui.set_on_warning(theme.on_warning.to_slint());
+    ui.set_bg_in(theme.bg.to_slint());
+    ui.set_surface_in(theme.surface.to_slint());
+    ui.set_text_in(theme.text.to_slint());
+    ui.set_muted_in(theme.muted.to_slint());
+    ui.set_accent_in(theme.accent.to_slint());
+    ui.set_on_accent_in(theme.on_accent.to_slint());
+    ui.set_line_in(theme.line.to_slint());
+    ui.set_danger_in(theme.danger.to_slint());
+    ui.set_on_danger_in(theme.on_danger.to_slint());
+    ui.set_warning_in(theme.warning.to_slint());
+    ui.set_on_warning_in(theme.on_warning.to_slint());
+    // The mirrors are lazy: read each once so the change lands now. While
+    // `harness` is set (startup, render frames) the 0ms duration makes
+    // this a jump to the target; live, it starts the 120ms crossfade.
+    let _ = (
+        ui.get_bg(),
+        ui.get_surface(),
+        ui.get_text(),
+        ui.get_muted(),
+        ui.get_accent(),
+        ui.get_on_accent(),
+        ui.get_line(),
+        ui.get_danger(),
+        ui.get_on_danger(),
+        ui.get_warning(),
+        ui.get_on_warning(),
+    );
 }
 
 /// Make the window and wire every callback, with the startup read
@@ -5951,6 +5976,15 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         fallback: None,
         debounce: debounce(),
         watch_timer: slint::Timer::default(),
+        theme: launch.theme.clone(),
+        // Watching fails when the state directory doesn't exist yet (no
+        // R2-D2); the slow poll in `poll_theme` still picks the document
+        // up if one appears.
+        theme_watch: crate::theme::state_theme_path()
+            .parent()
+            .filter(|dir| dir.is_dir())
+            .and_then(|dir| crate::watch::Watch::new(dir).ok()),
+        theme_poll: std::time::Instant::now() + crate::watch::SLOW_POLL,
         read_error: None,
         dropped: Rc::default(),
         drop_dest: Rc::default(),
@@ -6043,6 +6077,7 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         move || {
             if let Some(ui) = w.upgrade() {
                 poll_watch(&ui, &st);
+                poll_theme(&ui, &st);
             }
         },
     );
@@ -7097,6 +7132,40 @@ fn poll_watch(ui: &AppWindow, st: &Shared) {
     }
     if s.ctl.idle() && s.debounce.ready(now) {
         start_read(s.ctl.begin_refresh());
+    }
+}
+
+/// The theme to switch to when the document at `path` differs from
+/// `current`; a missing, unreadable or foreign document keeps the look.
+fn theme_update(current: &crate::theme::Theme, path: &Path) -> Option<crate::theme::Theme> {
+    let next = crate::theme::Theme::load_path(path).ok()?;
+    (next != *current).then_some(next)
+}
+
+/// Live follow of the desktop theme. The watch on the state directory
+/// fires on any event (the document is replaced atomically, which the
+/// directory watch sees); without one, the document is reread on the
+/// same slow poll an unwatchable folder gets. A changed theme crossfades
+/// in; an unchanged one is left alone so the fade never restarts.
+fn poll_theme(ui: &AppWindow, st: &Shared) {
+    let now = std::time::Instant::now();
+    let mut s = st.borrow_mut();
+    let due = match &s.theme_watch {
+        Some(w) => w.pending(),
+        None => {
+            let due = now >= s.theme_poll;
+            if due {
+                s.theme_poll = now + crate::watch::SLOW_POLL;
+            }
+            due
+        }
+    };
+    if due {
+        let path = crate::theme::state_theme_path();
+        if let Some(theme) = theme_update(&s.theme, &path) {
+            s.theme = theme.clone();
+            apply_theme(ui, &theme);
+        }
     }
 }
 
@@ -10836,6 +10905,108 @@ mod tests {
 
     use super::*;
     use std::fs;
+
+    /// A v3 `skyguy-visual` document with a red dark palette, as
+    /// `r2-d2-theme-state activate` writes it.
+    fn red_theme_json() -> String {
+        r##"{"colors":{"dark":{"accent":"#FF2A4A","bg":"#16080C","surface":"#261018",
+        "text":"#FFE8EC","muted":"#E09AA6","line":"#8A3040","on_accent":"#2A0008",
+        "danger":"#FF2A4A","on_danger":"#2A0008","warning":"#FFB000","on_warning":"#2A2100",
+        "deep":"#C01030","spark":"#00E5FF","on_spark":"#042028"},"light":{}},
+        "contract":"skyguy-visual","version":3,"source":"#FF2A4A"}"##
+            .chars()
+            .filter(|c| *c != '\n')
+            .collect()
+    }
+
+    #[test]
+    fn a_changed_theme_document_is_picked_up_once() {
+        let root = std::env::temp_dir().join(format!("robin-theme-doc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("theme.json");
+        fs::write(&path, red_theme_json()).unwrap();
+
+        let cyan = crate::theme::Theme::cyan();
+        let next = theme_update(&cyan, &path).expect("the red document differs from cyan");
+        assert_eq!(next.accent, crate::theme::Rgba::rgb(0xff, 0x2a, 0x4a));
+        assert_eq!(next.bg, crate::theme::Rgba::rgb(0x16, 0x08, 0x0c));
+        assert_eq!(
+            theme_update(&next, &path),
+            None,
+            "an unchanged document does not restart the crossfade"
+        );
+
+        fs::write(&path, r#"{"contract":"other"}"#).unwrap();
+        assert_eq!(
+            theme_update(&next, &path),
+            None,
+            "a foreign document is ignored"
+        );
+
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            theme_update(&next, &path),
+            None,
+            "a missing document is ignored"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_cyan_document_is_not_a_reload_of_cyan() {
+        let root = std::env::temp_dir().join(format!("robin-theme-same-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("theme.json");
+        fs::write(
+            &path,
+            r##"{"colors":{"dark":{"accent":"#00E5FF","bg":"#061216","surface":"#0E1E26",
+            "text":"#E7FBFF","muted":"#7EC8D4","line":"#1E6A78","on_accent":"#042028",
+            "danger":"#FF2A4A","on_danger":"#FFF5F6","warning":"#FFB000","on_warning":"#1A1200",
+            "deep":"#031014","spark":"#7AF7FF"},"light":{}},
+            "contract":"skyguy-visual","version":3,"source":"#00E5FF"}"##
+                .chars()
+                .filter(|c| *c != '\n')
+                .collect::<String>(),
+        )
+        .unwrap();
+        assert_eq!(
+            theme_update(&crate::theme::Theme::cyan(), &path),
+            None,
+            "the document spells the reference cyan theme; nothing to apply"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The startup chain: the desktop's document, through
+    /// `Launch::system`, to the theme a window would open in. `build`
+    /// itself isn't driven here: winit allows one event loop per process,
+    /// and `tests/real_render.rs` already exercises the window through the
+    /// real binary. `XDG_STATE_HOME` is process-global, so this test owns
+    /// it briefly.
+    #[test]
+    fn the_window_opens_in_the_desktops_theme() {
+        let root = std::env::temp_dir().join(format!("robin-theme-live-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("Pictures");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(root.join("r2-d2")).unwrap();
+        fs::write(root.join("r2-d2/theme.json"), red_theme_json()).unwrap();
+        let had = std::env::var_os("XDG_STATE_HOME");
+        std::env::set_var("XDG_STATE_HOME", &root);
+        let launch = Launch::system(dir);
+        match had {
+            Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+            None => std::env::remove_var("XDG_STATE_HOME"),
+        }
+        assert_eq!(launch.theme.bg, crate::theme::Rgba::rgb(0x16, 0x08, 0x0c));
+        assert_eq!(
+            launch.theme.accent,
+            crate::theme::Rgba::rgb(0xff, 0x2a, 0x4a)
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     fn setup(label: &str) -> Controller {
         let root = std::env::temp_dir().join(format!("robin-app-{label}-{}", std::process::id()));

@@ -9,7 +9,7 @@ Author: Designr. Implementer: Developr. Every value below is final unless a `--r
 
 ## 0. Theme contract
 
-- Robin reads `~/.config/r2-d2/theme.json` (generated from `config/theme/palette.toml`) at startup, and reloads it live through an `inotify` watch on that file. A reload crossfades the old colours to the new ones over 120ms.
+- Robin reads R2-D2's theme document — `$XDG_STATE_HOME/r2-d2/theme.json`, defaulting to `~/.local/state/r2-d2/theme.json`, dark roles under `colors.dark` — at startup, and follows it live through an `inotify` watch on the state directory (the document is replaced atomically, which the directory watch sees). A reload crossfades the old colours to the new ones over 120ms.
 - **Dark only.** Robin ignores `[light]`.
 - Roles: `bg surface line accent on_accent text muted danger on_danger warning on_warning` (plus `deep` and `spark`, which are optional and used only by the charts in section 6).
 - Mockup reference values (cyan dark): bg `#061216`, surface `#0E1E26`, line `#1E6A78`, accent `#00E5FF`, on_accent `#042028`, text `#E7FBFF`, muted `#7EC8D4`, danger `#FF2A4A`, warning `#FFB000`.
