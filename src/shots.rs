@@ -227,6 +227,10 @@ pub fn known(view: &str) -> bool {
             | "viewer-heic"
             | "viewer-decoding"
             | "viewer-decode-error"
+            | "viewer-raw"
+            | "viewer-slideshow-raw"
+            | "viewer-raw-error"
+            | "browser-heic-raw-badges"
             | "shortcuts-viewer"
             | "theme-black-viewer"
             | "stats-overview"
@@ -310,7 +314,11 @@ fn apply_scene(ui: &AppWindow, view: &str) {
     let compact = view == "browser-list-compact";
     let grid = matches!(
         view,
-        "browser-grid-m" | "browser-grid-s" | "browser-grid-l" | "theme-black-grid"
+        "browser-grid-m"
+            | "browser-grid-s"
+            | "browser-grid-l"
+            | "theme-black-grid"
+            | "browser-heic-raw-badges"
     );
     ui.set_compact(compact);
     ui.set_grid(grid);
@@ -590,6 +598,9 @@ fn apply_scene(ui: &AppWindow, view: &str) {
             "viewer-heic" => "heic",
             "viewer-decoding" => "decoding",
             "viewer-decode-error" => "decode-error",
+            "viewer-raw" => "raw",
+            "viewer-slideshow-raw" => "slideshow-raw",
+            "viewer-raw-error" => "raw-error",
             _ => "",
         }
         .into(),
@@ -641,7 +652,10 @@ fn mock_info(ui: &AppWindow, view: &str) {
     let png = view == "viewer-info-no-exif";
     let phone = view == "viewer-info-exif-partial";
     let heic = view == "viewer-heic";
-    let (name, dims, size) = if heic {
+    let raw = view == "viewer-raw";
+    let (name, dims, size) = if raw {
+        ("tatooine-dawn.dng", "320 × 240 (preview)", "8.5 KB")
+    } else if heic {
         ("cantina-band.heic", "1024 × 1024", "10.7 KB")
     } else if png {
         ("speeder-frame.png", "1920 × 1080", "1.4 MB")
@@ -656,7 +670,9 @@ fn mock_info(ui: &AppWindow, view: &str) {
         s("Size", size),
         s(
             "Type",
-            if heic {
+            if raw {
+                "RAW image (DNG)"
+            } else if heic {
                 "HEIC image"
             } else if png {
                 "PNG"
@@ -667,7 +683,9 @@ fn mock_info(ui: &AppWindow, view: &str) {
         s("Dimensions", dims),
         s("Modified", "2026-10-30 15:41"),
     ]));
-    let camera: Vec<(String, String)> = if heic {
+    let camera: Vec<(String, String)> = if raw {
+        vec![s("Camera", "Robin TestCam")]
+    } else if heic {
         vec![
             (
                 "Camera".into(),
@@ -718,7 +736,7 @@ fn mock_info(ui: &AppWindow, view: &str) {
         ]
     };
     ui.set_view_camera(facts(camera));
-    let has_location = !png && !phone && !heic;
+    let has_location = !png && !phone && !heic && !raw;
     let shown = view == "viewer-info-location-shown";
     ui.set_view_has_location(has_location);
     ui.set_view_location_shown(shown);
@@ -1368,6 +1386,21 @@ fn grid_lines(view: &str) -> Vec<GridLine> {
             false,
         ),
     ];
+    let raw_cells = [
+        ("󰉋", "raw-exports", 1, "", false, false),
+        ("󰉋", "tatooine-trip", 1, "", false, false),
+        ("󰈟", "dune-sunset-0412.jpg", 0, "", false, false),
+        ("󰈟", "cantina-band.heic", 0, "HEIC", false, false),
+        ("󰈟", "tatooine-dawn.dng", 0, "RAW", true, false),
+        ("󰈟", "tatooine-dusk.dng", 0, "RAW", false, false),
+        ("󰕧", "speeder-run.mp4", 1, "04:30", false, false),
+        ("󰈦", "droid-manual.pdf", 2, "PDF", false, false),
+    ];
+    let cells: &[_] = if view == "browser-heic-raw-badges" {
+        &raw_cells
+    } else {
+        &cells
+    };
     cells
         .chunks(cols)
         .enumerate()

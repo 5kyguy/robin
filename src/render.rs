@@ -68,6 +68,10 @@ pub fn scripted(view: &str) -> bool {
             | "viewer-heic"
             | "viewer-decoding"
             | "viewer-decode-error"
+            | "viewer-raw"
+            | "viewer-slideshow-raw"
+            | "viewer-raw-error"
+            | "browser-heic-raw-badges"
             | "stats-real"
             | "stats-scanning"
             | "stats-scanning-first"
@@ -1287,7 +1291,13 @@ fn paint_in(
         }
         seed_media(view, home)?;
         seed_heic(view, &home.join("Pictures"))?;
+        seed_raw(view, &home.join("Pictures"))?;
         seed_photos(&home.join("Pictures"))?;
+        crate::fixture::freeze_times(root, FIXTURE_MTIME)?;
+    }
+    if view == "browser-heic-raw-badges" {
+        seed_heic(view, &home.join("Pictures"))?;
+        seed_raw(view, &home.join("Pictures"))?;
         crate::fixture::freeze_times(root, FIXTURE_MTIME)?;
     }
     let mut mounts = crate::mounts::FixtureMounts::load(&crate::fixture::mounts_dir(root))?;
@@ -1488,6 +1498,70 @@ fn paint_in(
             {
                 return Err(crate::Error::Message(format!(
                     "viewer-decode-error: headline {:?}",
+                    ui.get_view_fail_title()
+                )));
+            }
+        }
+        // The grid with HEIC and RAW files: both chips at the top-left.
+        "browser-heic-raw-badges" => {
+            ui.invoke_set_grid(true);
+            app::land_reads();
+        }
+        // RAW scenes: a DNG opened with its info panel, the slideshow
+        // playing DNGs, and a truncated DNG.
+        "viewer-raw" | "viewer-slideshow-raw" | "viewer-raw-error" => {
+            use slint::Model;
+            let name = if view == "viewer-raw-error" {
+                "broken-shot.dng"
+            } else {
+                "tatooine-dawn.dng"
+            };
+            select_row(&ui, name);
+            type_keys(
+                &ui, "
+",
+            );
+            app::land_reads();
+            if view == "viewer-raw" {
+                type_keys(&ui, "i");
+                app::land_reads();
+                if ui.get_view_fail_title() != "" {
+                    return Err(crate::Error::Message(
+                        "viewer-raw: the DNG didn't decode".into(),
+                    ));
+                }
+                let facts: Vec<(String, String)> = ui
+                    .get_view_facts()
+                    .iter()
+                    .map(|f| (f.key.to_string(), f.value.to_string()))
+                    .collect();
+                let want = |k: &str| {
+                    facts
+                        .iter()
+                        .find(|(key, _)| key == k)
+                        .map(|(_, v)| v.as_str())
+                };
+                if want("Type") != Some("RAW image (DNG)")
+                    || want("Dimensions") != Some("320 × 240 (preview)")
+                {
+                    return Err(crate::Error::Message(format!("viewer-raw: FILE {facts:?}")));
+                }
+            }
+            if view == "viewer-slideshow-raw" {
+                type_keys(&ui, "s");
+                app::land_reads();
+                ui.set_view_show_fixed(0.4);
+                if !ui.get_view_show_on() {
+                    return Err(crate::Error::Message(
+                        "viewer-slideshow-raw: S didn't start the show".into(),
+                    ));
+                }
+            }
+            if view == "viewer-raw-error"
+                && ui.get_view_fail_title() != "Can't preview this RAW file"
+            {
+                return Err(crate::Error::Message(format!(
+                    "viewer-raw-error: headline {:?}",
                     ui.get_view_fail_title()
                 )));
             }
@@ -2024,6 +2098,24 @@ pub fn scroll_parked_stack(ui: &AppWindow, view: &str) {
 /// Length of the fixture's speeder-run clip, as in the mock frames.
 const CLIP_SECS: f64 = 270.0;
 
+/// RAW scenes: the synthetic DNG with its embedded preview, the same
+/// turned by EXIF Orientation 6, and a truncated one.
+fn seed_raw(view: &str, pictures: &Path) -> Result<()> {
+    if !(view.starts_with("viewer-") || view == "browser-heic-raw-badges") {
+        return Ok(());
+    }
+    let io = |p: &Path, e| crate::Error::io(p, e);
+    let files: [(&str, &[u8]); 3] = [
+        ("tatooine-dawn.dng", include_bytes!("testdata/preview.dng")),
+        ("tatooine-dusk.dng", include_bytes!("testdata/oriented.dng")),
+        ("broken-shot.dng", include_bytes!("testdata/broken.dng")),
+    ];
+    for (name, data) in files {
+        std::fs::write(pictures.join(name), data).map_err(|e| io(&pictures.join(name), e))?;
+    }
+    Ok(())
+}
+
 /// Real media for the player scenes: a cantina-band tone, and with
 /// libmpv installed a 04:30 speeder-run clip (YUV4MPEG2, one frame per
 /// 3s) in place of the fixture's stand-in bytes, plus for view-resume a
@@ -2032,7 +2124,7 @@ const CLIP_SECS: f64 = 270.0;
 /// MIT/Apache-2.0 test data), a second one held while decoding, and a
 /// truncated one that can't decode.
 fn seed_heic(view: &str, pictures: &Path) -> Result<()> {
-    if !view.starts_with("viewer-") {
+    if !(view.starts_with("viewer-") || view == "browser-heic-raw-badges") {
         return Ok(());
     }
     let io = |p: &Path, e| crate::Error::io(p, e);

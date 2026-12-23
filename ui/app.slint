@@ -108,7 +108,7 @@ export struct ViewTile {
     video: bool,
     // An audio file: the music icon (or its cover, if a frame is cached).
     audio: bool,
-    // "HEIC" / "HEIF" chip at the top-left; empty for other files.
+    // "HEIC" / "HEIF" / "RAW" chip at the top-left; empty for other files.
     badge: string,
 }
 
@@ -615,7 +615,7 @@ component Tile inherits Rectangle {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            if badge != "" && badge != "HEIC" && badge != "HEIF": Rectangle {
+            if badge != "" && badge != "HEIC" && badge != "HEIF" && badge != "RAW": Rectangle {
                 x: 4px;
                 y: 4px;
                 width: 44px;
@@ -624,7 +624,7 @@ component Tile inherits Rectangle {
                 background: #000000.with-alpha(0.62);
                 Text { text: badge; font-size: 9px; font-weight: 600; color: #e7fbff; horizontal-alignment: center; vertical-alignment: center; }
             }
-            if badge == "HEIC" || badge == "HEIF": Rectangle {
+            if badge == "HEIC" || badge == "HEIF" || badge == "RAW": Rectangle {
                 x: 4px;
                 y: 4px;
                 height: 14px;
@@ -914,7 +914,7 @@ component FilmTile inherits Rectangle {
         border-width: 2px;
         border-color: ring;
     }
-    // HEIC/HEIF chip, top-left (DESIGN §3), 4px in like the grid's.
+    // HEIC/HEIF/RAW chip, top-left (DESIGN §3), 4px in like the grid's.
     if badge != "": Rectangle {
         x: 4px;
         y: 4px;
@@ -4835,9 +4835,10 @@ export component AppWindow inherits Window {
         // Same rules as the live viewer above: the panel docks from 720 up.
         property <bool> info-docked: parent.width >= 720px;
         property <bool> is-video: viewer == "video" || viewer == "scrub" || viewer == "resume";
-        property <bool> is-info: viewer == "info" || viewer == "info-exif" || viewer == "info-exif-partial" || viewer == "info-no-exif" || viewer == "info-location-shown" || viewer == "heic";
+        property <bool> is-info: viewer == "info" || viewer == "info-exif" || viewer == "info-exif-partial" || viewer == "info-no-exif" || viewer == "info-location-shown" || viewer == "heic" || viewer == "raw";
         property <bool> is-heic: viewer == "heic" || viewer == "decoding" || viewer == "decode-error";
-        property <bool> is-show: viewer == "slideshow" || viewer == "slideshow-controls" || viewer == "slideshow-paused" || viewer == "slideshow-interval" || viewer == "slideshow-end";
+        property <bool> is-raw: viewer == "raw" || viewer == "slideshow-raw" || viewer == "raw-error";
+        property <bool> is-show: viewer == "slideshow" || viewer == "slideshow-controls" || viewer == "slideshow-paused" || viewer == "slideshow-interval" || viewer == "slideshow-end" || viewer == "slideshow-raw";
         // The slideshow hides the chrome; it is back once the show ends.
         property <bool> chrome-on: viewer != "hidden" && (!is-show || viewer == "slideshow-end");
         property <length> open-w: is-info && info-docked ? parent.width - 328px : parent.width;
@@ -4845,12 +4846,20 @@ export component AppWindow inherits Window {
         property <length> tools-w: min(420px, open-w - 32px);
         background: #000000;
         Rectangle { background: bg.with-alpha(0.30); width: parent.width; height: parent.height; }
-        if viewer == "image" || viewer == "hidden" || is-info || is-show: Image {
+        if (viewer == "image" || viewer == "hidden" || is-info || is-show) && viewer != "slideshow-raw": Image {
             x: 0px;
             y: 0px;
             width: parent.width;
             height: parent.height;
             source: @image-url("../assets/viewer/dune-sunset.png");
+            image-fit: contain;
+        }
+        if viewer == "raw" || viewer == "slideshow-raw": Image {
+            x: 0px;
+            y: 0px;
+            width: open-w;
+            height: parent.height;
+            source: @image-url("../assets/viewer/raw-preview.jpg");
             image-fit: contain;
         }
         if viewer == "heic": Image {
@@ -4875,6 +4884,36 @@ export component AppWindow inherits Window {
                     Text { text: "󰔟"; font-size: 22px; color: muted; horizontal-alignment: center; }
                 }
                 Text { text: "Loading…"; font-size: 11px; color: muted; horizontal-alignment: center; }
+            }
+        }
+        if viewer == "raw-error": VerticalLayout {
+            x: 0px;
+            width: open-w;
+            alignment: center;
+            spacing: 0px;
+            HorizontalLayout {
+                alignment: center;
+                Text { text: "󰈟"; font-size: 48px; color: muted; horizontal-alignment: center; }
+            }
+            Rectangle { height: 12px; }
+            Text { text: "Can't preview this RAW file"; font-size: 13px; font-weight: 700; color: text; horizontal-alignment: center; wrap: word-wrap; }
+            Rectangle { height: 6px; }
+            HorizontalLayout {
+                alignment: center;
+                Text { text: "It may be damaged or use an unsupported RAW format."; font-size: 11px; color: muted; horizontal-alignment: center; wrap: word-wrap; width: min(440px, open-w - 48px); }
+            }
+            Rectangle { height: 16px; }
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 112px;
+                    height: 34px;
+                    border-radius: 6px;
+                    background: surface;
+                    border-width: 1px;
+                    border-color: hairline;
+                    Text { text: "Open with…"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                }
             }
         }
         if viewer == "decode-error": VerticalLayout {
@@ -4937,10 +4976,10 @@ export component AppWindow inherits Window {
                 padding-right: 12px;
                 spacing: 12px;
                 Text { text: "󰁍"; font-size: 16px; color: text; vertical-alignment: center; }
-                Text { text: viewer == "video" || viewer == "scrub" || viewer == "resume" ? "speeder-run.mp4" : is-heic ? "cantina-band.heic" : "dune-sunset-0412.jpg"; font-size: 13px; font-weight: 700; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                Text { text: is-heic ? "4 / 9" : "6 / 248"; font-size: 11px; color: muted; vertical-alignment: center; }
-                if viewer == "decode-error": Text { text: "󰏌"; font-size: 16px; color: text; vertical-alignment: center; }
-                Text { text: "󰋽"; font-size: 16px; color: viewer == "heic" ? accent : text; vertical-alignment: center; }
+                Text { text: viewer == "video" || viewer == "scrub" || viewer == "resume" ? "speeder-run.mp4" : is-heic ? "cantina-band.heic" : viewer == "raw-error" ? "broken-shot.dng" : is-raw ? "tatooine-dawn.dng" : "dune-sunset-0412.jpg"; font-size: 13px; font-weight: 700; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                Text { text: is-heic ? "4 / 9" : is-raw ? "5 / 11" : "6 / 248"; font-size: 11px; color: muted; vertical-alignment: center; }
+                if viewer == "decode-error" || viewer == "raw-error": Text { text: "󰏌"; font-size: 16px; color: text; vertical-alignment: center; }
+                Text { text: "󰋽"; font-size: 16px; color: viewer == "heic" || viewer == "raw" ? accent : text; vertical-alignment: center; }
                 Text { text: "󰐊"; font-size: 16px; color: text; vertical-alignment: center; }
                 Text { text: "󰇘"; font-size: 16px; color: text; vertical-alignment: center; }
             }
@@ -4964,7 +5003,7 @@ export component AppWindow inherits Window {
                 FilmTile { shot: @image-url("../assets/viewer/tile-a.png"); current: false; ring: root.accent; }
                 FilmTile { shot: @image-url("../assets/viewer/tile-b.png"); current: false; ring: root.accent; }
                 FilmTile { shot: @image-url("../assets/viewer/tile-c.png"); current: false; ring: root.accent; }
-                FilmTile { shot: @image-url("../assets/viewer/heic-gradient.png"); current: false; ring: root.accent; badge: is-heic ? "HEIC" : ""; }
+                FilmTile { shot: @image-url("../assets/viewer/heic-gradient.png"); current: false; ring: root.accent; badge: is-heic ? "HEIC" : is-raw ? "RAW" : ""; }
                 FilmTile { shot: @image-url("../assets/viewer/tile-e.png"); current: false; ring: root.accent; }
                 FilmTile { shot: @image-url("../assets/viewer/dune-sunset.png"); current: true; ring: root.accent; }
                 FilmTile { shot: @image-url("../assets/viewer/tile-f.png"); current: false; ring: root.accent; }

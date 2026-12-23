@@ -29,13 +29,13 @@ pub fn playable(name: &Path) -> bool {
 }
 
 /// What the viewer can show, by extension. Stills the decoder can't read
-/// (RAW, for now) still open and say so, rather than being skipped.
+/// (an unsupported variant, say) still open and say so, rather than
+/// being skipped.
 pub fn media(name: &Path) -> Option<Media> {
     let ext = name.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" | "heif" | "tif" | "tiff" => {
-            Some(Media::Image)
-        }
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" | "heif" | "tif" | "tiff"
+        | "dng" | "cr2" | "cr3" | "nef" | "arw" | "raf" | "rw2" | "orf" => Some(Media::Image),
         "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" => Some(Media::Video),
         "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" | "aac" => Some(Media::Audio),
         _ => None,
@@ -43,9 +43,8 @@ pub fn media(name: &Path) -> Option<Media> {
 }
 
 /// A still the slideshow shows: an image the viewer opens as a still,
-/// HEIC/HEIF included. One that turns out corrupt or undecodable is
+/// HEIC/HEIF and RAW included. One that turns out corrupt or undecodable is
 /// skipped once its decode fails. Videos and audio are skipped.
-/// RAW isn't decoded yet (PR B).
 pub fn showable(name: &Path) -> bool {
     media(name) == Some(Media::Image)
 }
