@@ -514,8 +514,11 @@ impl Outcome {
         if self.cancelled && self.failed.is_empty() {
             if let Some(t) = &self.report.cancelled_merge {
                 let levels = &self.report.cancelled_merges;
+                // Merges that finished earlier in the same job stay
+                // merged, so they count too: "Merged 2 folders: …".
+                let earlier = &self.report.finished_merges;
                 let mut details = Vec::new();
-                for level in levels {
+                for level in earlier.iter().chain(levels) {
                     details.extend(level.moved_list.iter().map(|p| format!("{p} — moved")));
                 }
                 for level in levels {
@@ -523,15 +526,33 @@ impl Outcome {
                     details.extend(level.missing.iter().map(|p| format!("{p} — not moved")));
                     details.extend(level.skipped.iter().cloned());
                 }
-                let covered: Vec<_> = levels.iter().flat_map(|m| &m.covers).collect();
+                for level in earlier {
+                    details.extend(level.partly.iter().map(|p| format!("{p} — partly moved")));
+                    details.extend(level.skipped.iter().cloned());
+                }
+                let covered: Vec<_> = levels
+                    .iter()
+                    .chain(earlier)
+                    .flat_map(|m| &m.covers)
+                    .collect();
                 let mut rest = self.report.clone();
                 rest.skipped.retain(|s| !covered.contains(&&s.path));
                 details.extend(rest.details());
                 details.extend(self.report.leftovers.iter().cloned());
-                let text = if t.added + t.replaced > 0 {
-                    format!("{}, then cancelled", merged_text(std::slice::from_ref(t)))
+                let folders: Vec<fsops::MergedFolder> = self
+                    .report
+                    .merged
+                    .iter()
+                    .chain(std::iter::once(t))
+                    .cloned()
+                    .collect();
+                let moved_any = folders.iter().any(|m| m.added + m.replaced > 0);
+                let text = if moved_any {
+                    format!("{}, then cancelled", merged_text(&folders))
+                } else if let [one] = folders.as_slice() {
+                    format!("Cancelled merging {}", one.name)
                 } else {
-                    format!("Cancelled merging {}", t.name)
+                    format!("Cancelled merging {} folders", folders.len())
                 };
                 return Toast {
                     tone: "info",
@@ -1088,6 +1109,7 @@ fn merge(into: &mut TransferReport, from: TransferReport) {
     into.merges.extend(from.merges);
     into.cancelled_merges.extend(from.cancelled_merges);
     into.cancelled_merge = from.cancelled_merge.or(into.cancelled_merge.take());
+    into.finished_merges.extend(from.finished_merges);
     into.leftovers.extend(from.leftovers);
     into.merged.extend(from.merged);
     into.placed.extend(from.placed);
