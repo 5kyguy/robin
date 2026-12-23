@@ -358,7 +358,8 @@ Pasting or dropping a folder onto a folder of the same name offers to merge it i
   - Space pauses: the hairline freezes in `muted` and a "Paused" chip shows for 800ms in the zoom-chip spot. Resuming starts a full interval. Arrows, `h/l` and `Home/End` step and restart the timer. Zoom, rotate, `I` and `F` pause the show.
   - The first `Esc` (or `q`/`s`) stops the slideshow and stays in the viewer; the second `Esc` goes back to the browser.
   - With loop off, the show stops on the last image with chrome showing, and a viewer toast reads "End of slideshow" with [Restart] (from the folder's first image, same interval and loop) for 8s.
-  - Not in scope: shuffle, transition picker, Ken Burns, subfolders, video, keeping the screen awake.
+  - While the show plays, Robin asks the desktop to keep the screen awake (`org.freedesktop.ScreenSaver`, or the desktop portal's idle inhibit where that isn't offered), off the UI thread. Pausing, stopping, the end of the show, a show where every still failed, and closing or leaving the viewer let the screen sleep again. Nothing is shown for it, and a desktop without either service is left alone.
+  - Not in scope: shuffle, transition picker, Ken Burns, subfolders, video.
 - **Keyboard map** (ViewerKeys.qml):
   - `←/→` or `h/l`: prev/next. `Home/End`: first/last.
   - `+ - 0 1`: zoom. `r` / `R`: rotate cw/ccw. `f`: filmstrip. `i`: info. `s`: slideshow.
