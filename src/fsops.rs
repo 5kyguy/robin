@@ -776,6 +776,9 @@ pub struct TransferReport {
     /// What a same-disk merge had added, replaced and skipped when a
     /// cancel stopped it. Recorded on Cancel as well as on success.
     pub cancelled_merge: Option<MergedFolder>,
+    /// Same-disk merges that finished earlier in a job, top level only,
+    /// with what each moved, so a later cancel's Details can list them.
+    pub finished_merges: Vec<PartialMerge>,
     /// Things a cancel or error cleanup landed but couldn't take back.
     pub leftovers: Vec<String>,
     /// Folders merged into an existing one, for the done toast.
@@ -1395,6 +1398,7 @@ fn merge_by_rename(
     let dst = dest_parent.open_dir_nofollow(to)?;
     let here = DEST_AT.with(|d| d.borrow().join(to));
     let outer = DEST_AT.with(|d| std::mem::replace(&mut *d.borrow_mut(), here.clone()));
+    FINISHED_TOP.with(|f| *f.borrow_mut() = None);
     let all = merge_level(&src, &dst, opts, top.st_dev, Path::new(from), &here, 0);
     DEST_AT.with(|d| *d.borrow_mut() = outer);
     if matches!(all, Err(Error::Cancelled)) {
@@ -1403,6 +1407,9 @@ fn merge_by_rename(
     let all = all?;
     sync_dir(&dst, opts.copy.plain, to)?;
     opts.report.merged.push(scope.result());
+    if let Some(level) = FINISHED_TOP.with(|f| f.borrow_mut().take()) {
+        opts.report.finished_merges.push(level);
+    }
     if !all {
         return Ok(CopyOutcome::Skipped);
     }
@@ -1495,6 +1502,20 @@ fn merge_level(
         }
         Ok(())
     })();
+    if walked.is_ok() && depth == 0 {
+        FINISHED_TOP.with(|f| {
+            *f.borrow_mut() = Some(PartialMerge {
+                into: here.display().to_string(),
+                merged: level.merged,
+                total: listing.len(),
+                skipped: std::mem::take(&mut level.skipped),
+                covers: std::mem::take(&mut level.covers),
+                partly: std::mem::take(&mut level.partly),
+                moved_list: std::mem::take(&mut level.moved_list),
+                ..Default::default()
+            })
+        });
+    }
     if let Err(err) = &walked {
         if !matches!(err, Error::Cancelled) {
             if !listing.is_empty() {
@@ -2912,6 +2933,13 @@ impl Drop for TallyScope {
     fn drop(&mut self) {
         TALLY.with(|t| *t.borrow_mut() = self.outer.take());
     }
+}
+
+thread_local! {
+    /// The top level of a same-disk merge that finished, handed from
+    /// `merge_level` to `merge_by_rename`.
+    static FINISHED_TOP: std::cell::RefCell<Option<PartialMerge>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 thread_local! {

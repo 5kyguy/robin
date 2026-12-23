@@ -1523,3 +1523,176 @@ fn copy_and_cross_device_move_cancels_keep_their_toast() {
         fs::remove_dir_all(&root).unwrap();
     }
 }
+
+/// Move `names` from `root/src` into `root/dest`, merging folders and
+/// cancelling at the file clash on `stop`.
+fn move_and_cancel_at(
+    label: &str,
+    src: &[(&str, &str)],
+    dest: &[(&str, &str)],
+    names: &[&str],
+    stop: &str,
+) -> (PathBuf, Ran) {
+    let root = scratch(label);
+    put(&root.join("src"), src);
+    put(&root.join("dest"), dest);
+    let r = run(JobKind::Move, &root, names, |p| match p.kind {
+        ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+        _ if p.name == stop => Err(Error::Cancelled),
+        _ => pick(Conflict::Replace, false),
+    });
+    assert!(r.out.cancelled, "{label}");
+    (root, r)
+}
+
+#[test]
+fn cancelling_in_a_later_folder_counts_the_merges_that_finished_before_it() {
+    let (root, r) = move_and_cancel_at(
+        "multi-cancel-two",
+        &[
+            ("alpha/a1", "1"),
+            ("alpha/a2", "2"),
+            ("beta/b1", "1"),
+            ("beta/b2", "new"),
+            ("beta/b3", "3"),
+        ],
+        &[("alpha/old", "o"), ("beta/b2", "old")],
+        &["alpha", "beta"],
+        "b2",
+    );
+    let t = r.out.toast(JobKind::Move);
+    // Both folders, not just the one the cancel stopped in.
+    assert_eq!(t.text, "Merged 2 folders: 3 added, then cancelled");
+    assert_eq!(t.tone, "info");
+    assert!(!t.pinned);
+    // What moved, earlier folder first, then what did not.
+    assert_eq!(
+        t.details,
+        [
+            "alpha/a1 — moved",
+            "alpha/a2 — moved",
+            "beta/b1 — moved",
+            "beta/b2 — not moved",
+            "beta/b3 — not moved",
+        ]
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn cancelling_in_a_third_folder_counts_all_three() {
+    let (root, r) = move_and_cancel_at(
+        "multi-cancel-three",
+        &[
+            ("alpha/a1", "1"),
+            ("beta/b1", "1"),
+            ("gamma/g1", "1"),
+            ("gamma/g2", "new"),
+        ],
+        &[("alpha/o", "o"), ("beta/o", "o"), ("gamma/g2", "old")],
+        &["alpha", "beta", "gamma"],
+        "g2",
+    );
+    let t = r.out.toast(JobKind::Move);
+    assert_eq!(t.text, "Merged 3 folders: 3 added, then cancelled");
+    assert_eq!(
+        t.details,
+        [
+            "alpha/a1 — moved",
+            "beta/b1 — moved",
+            "gamma/g1 — moved",
+            "gamma/g2 — not moved",
+        ]
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_later_folder_cancelled_before_anything_moved_still_counts_the_earlier_merge() {
+    let (root, r) = move_and_cancel_at(
+        "multi-cancel-nothing-yet",
+        &[("alpha/a1", "1"), ("alpha/a2", "2"), ("beta/b0", "new")],
+        &[("alpha/old", "o"), ("beta/b0", "old")],
+        &["alpha", "beta"],
+        "b0",
+    );
+    let t = r.out.toast(JobKind::Move);
+    // alpha's items did move, so this is not "Cancelled merging …".
+    assert_eq!(t.text, "Merged 2 folders: 2 added, then cancelled");
+    assert_eq!(t.tone, "info");
+    assert_eq!(t.details, ["alpha/a1 — moved", "alpha/a2 — moved"]);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn several_folders_cancelled_with_nothing_moved_say_so() {
+    let root = scratch("multi-cancel-none");
+    put(
+        &root.join("src"),
+        &[("alpha/a0", "new"), ("beta/b0", "new")],
+    );
+    put(
+        &root.join("dest"),
+        &[("alpha/a0", "old"), ("beta/b0", "old")],
+    );
+    let r = run(JobKind::Move, &root, &["alpha", "beta"], |p| match p.kind {
+        ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+        _ if p.name == "a0" => pick(Conflict::Skip, false),
+        _ => Err(Error::Cancelled),
+    });
+    assert!(r.out.cancelled);
+    let t = r.out.toast(JobKind::Move);
+    assert_eq!(t.text, "Cancelled merging 2 folders");
+    assert_eq!(t.tone, "info");
+    assert_eq!(t.details, ["alpha/a0 — skipped, kept the existing one"]);
+    assert_eq!(tree(&root.join("dest"))["alpha/a0"], "old");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn skips_in_an_earlier_merge_are_counted_and_listed_when_a_later_one_is_cancelled() {
+    let root = scratch("multi-cancel-skip");
+    put(
+        &root.join("src"),
+        &[
+            ("alpha/a1", "1"),
+            ("alpha/a2", "new"),
+            ("beta/b1", "1"),
+            ("beta/b2", "new"),
+        ],
+    );
+    put(
+        &root.join("dest"),
+        &[("alpha/a2", "old"), ("beta/b2", "old")],
+    );
+    let r = run(JobKind::Move, &root, &["alpha", "beta"], |p| match p.kind {
+        ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+        _ if p.name == "a2" => pick(Conflict::Skip, false),
+        _ if p.name == "b2" => Err(Error::Cancelled),
+        _ => pick(Conflict::Replace, false),
+    });
+    let t = r.out.toast(JobKind::Move);
+    assert_eq!(
+        t.text,
+        "Merged 2 folders: 2 added, 1 skipped, then cancelled"
+    );
+    assert_eq!(
+        t.details,
+        [
+            "alpha/a1 — moved",
+            "beta/b1 — moved",
+            "beta/b2 — not moved",
+            "alpha/a2 — skipped, kept the existing one",
+        ]
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_single_cancelled_move_merge_keeps_its_wording() {
+    let (root, r) = cancelled_after_four("multi-cancel-single", JobKind::Move, false);
+    let t = r.out.toast(JobKind::Move);
+    assert_eq!(t.text, "Merged photos: 3 added, 1 replaced, then cancelled");
+    assert!(r.out.report.finished_merges.is_empty());
+    fs::remove_dir_all(&root).unwrap();
+}
