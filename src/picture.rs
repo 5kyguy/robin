@@ -70,6 +70,9 @@ pub fn full(path: &Path) -> Result<(RgbaImage, crate::photo::Photo), Why> {
     if crate::viewer::media(path) == Some(crate::viewer::Media::Video) {
         return Err(Why::Video);
     }
+    if crate::heic::is_heic(path) {
+        return crate::heic::full(path);
+    }
     let file = open_regular(path)?;
     let img = decode_reader(BufReader::new(file), None)?;
     let photo = crate::photo::read(path);
@@ -86,6 +89,9 @@ pub fn tile(path: &Path, side: u32, cache: Option<&Path>) -> Result<RgbaImage, W
     }
     if crate::viewer::media(path) == Some(crate::viewer::Media::Video) {
         return Err(Why::Video);
+    }
+    if crate::heic::is_heic(path) {
+        return crate::heic::tile(path, side);
     }
     let mut file = BufReader::new(open_regular(path)?);
     let mut magic = [0u8; 3];

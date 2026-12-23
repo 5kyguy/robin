@@ -29,7 +29,7 @@ pub fn playable(name: &Path) -> bool {
 }
 
 /// What the viewer can show, by extension. Stills the decoder can't read
-/// (HEIC, RAW) still open and say so, rather than being skipped.
+/// (RAW, for now) still open and say so, rather than being skipped.
 pub fn media(name: &Path) -> Option<Media> {
     let ext = name.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
@@ -42,14 +42,12 @@ pub fn media(name: &Path) -> Option<Media> {
     }
 }
 
-/// A still the slideshow shows: an image the decoder reads. Videos,
-/// audio and HEIC (which the viewer can't decode yet) are skipped.
+/// A still the slideshow shows: an image the viewer opens as a still,
+/// HEIC/HEIF included. One that turns out corrupt or undecodable is
+/// skipped once its decode fails. Videos and audio are skipped.
+/// RAW isn't decoded yet (PR B).
 pub fn showable(name: &Path) -> bool {
-    let heic = name
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("heic") || e.eq_ignore_ascii_case("heif"));
-    media(name) == Some(Media::Image) && !heic
+    media(name) == Some(Media::Image)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,6 +83,10 @@ pub struct Viewer {
     pub location_shown: bool,
     /// The show ran off the last still: "End of slideshow" [Restart].
     pub show_ended: bool,
+    /// During a show: whether any slide decoded and was shown.
+    pub show_played: bool,
+    /// During a show: the stills whose decode failed.
+    pub show_failed: std::collections::HashSet<usize>,
 }
 
 /// How far one arrow key pans, in screen pixels.
@@ -126,6 +128,8 @@ impl Viewer {
             show_setup: (crate::slideshow::DEFAULT_INTERVAL, false),
             location_shown: false,
             show_ended: false,
+            show_played: false,
+            show_failed: std::collections::HashSet::new(),
         })
     }
 

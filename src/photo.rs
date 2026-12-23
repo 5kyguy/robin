@@ -6,8 +6,9 @@
 //! when that prefix has no EXIF: the JPEG APP1 segment, the PNG eXIf
 //! chunk, the WebP EXIF chunk or a TIFF's first IFDs. A file that is
 //! broken, truncated or not a photo at all just has no metadata; nothing
-//! here panics or reads past the cap. RAW, HEIC, XMP and IPTC are not
-//! read.
+//! here panics or reads past the cap. HEIC/HEIF photos keep EXIF as an
+//! item in the ISOBMFF container, which kamadak-exif reads too. RAW, XMP
+//! and IPTC are not read.
 
 use std::io::Read;
 use std::path::Path;

@@ -108,6 +108,8 @@ export struct ViewTile {
     video: bool,
     // An audio file: the music icon (or its cover, if a frame is cached).
     audio: bool,
+    // "HEIC" / "HEIF" chip at the top-left; empty for other files.
+    badge: string,
 }
 
 export struct Fact {
@@ -613,7 +615,7 @@ component Tile inherits Rectangle {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            if badge != "": Rectangle {
+            if badge != "" && badge != "HEIC" && badge != "HEIF": Rectangle {
                 x: 4px;
                 y: 4px;
                 width: 44px;
@@ -621,6 +623,23 @@ component Tile inherits Rectangle {
                 border-radius: 2px;
                 background: #000000.with-alpha(0.62);
                 Text { text: badge; font-size: 9px; font-weight: 600; color: #e7fbff; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            if badge == "HEIC" || badge == "HEIF": Rectangle {
+                x: 4px;
+                y: 4px;
+                height: 14px;
+                width: grid-badge.preferred-width + 6px;
+                border-radius: 2px;
+                background: #000000.with-alpha(0.78);
+                grid-badge := Text {
+                    text: badge;
+                    font-size: 9px;
+                    font-weight: 600;
+                    letter-spacing: 0.8px;
+                    color: #ffffff;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
         Text {
@@ -840,6 +859,7 @@ component JobRow inherits Rectangle {
 }
 
 component FilmTile inherits Rectangle {
+    in property <string> badge;
     in property <image> shot;
     in property <bool> current;
     in property <color> ring;
@@ -864,6 +884,8 @@ component FilmTile inherits Rectangle {
         text: audio ? "󰎆" : video ? "󰕧" : "󰈟";
         width: parent.width;
         height: parent.height;
+        // With a chip in the corner, sit a little lower so they don't touch.
+        y: badge != "" ? 3px : 0px;
         font-size: 20px;
         color: ink;
         horizontal-alignment: center;
@@ -891,6 +913,24 @@ component FilmTile inherits Rectangle {
         border-radius: 3px;
         border-width: 2px;
         border-color: ring;
+    }
+    // HEIC/HEIF chip, top-left (DESIGN §3), 4px in like the grid's.
+    if badge != "": Rectangle {
+        x: 4px;
+        y: 4px;
+        height: 13px;
+        width: film-badge.preferred-width + 6px;
+        border-radius: 2px;
+        background: #000000.with-alpha(0.78);
+        film-badge := Text {
+            text: badge;
+            font-size: 9px;
+            font-weight: 600;
+            letter-spacing: 0.8px;
+            color: #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
 }
 
@@ -1322,6 +1362,9 @@ export component AppWindow inherits Window {
     in property <float> view-pan-y: 0;
     // Why there is no picture (undecodable, or video without libmpv).
     in property <string> view-note;
+    // A still that didn't decode: headline and short reason (DESIGN §5).
+    in property <string> view-fail-title;
+    in property <string> view-fail-reason;
     // Decoding the first picture: show this stand-in (a blurred tile, or
     // nothing for a surface box), and after 300 ms a spinner.
     in property <bool> view-loading: false;
@@ -1365,6 +1408,8 @@ export component AppWindow inherits Window {
     callback view-go(int);
     callback view-key(string);
     callback view-external();
+    // The error view's [Open with…]: the Open with… chooser for this file.
+    callback view-choose-app();
     // Playback (src/mpv.rs): a video or audio file plays in the viewer
     // and the transport replaces the toolbar (DESIGN §5).
     in property <bool> view-playing: false;
@@ -4245,21 +4290,29 @@ export component AppWindow inherits Window {
             image-fit: contain;
             image-rendering: smooth;
         }
-        if view-loading && view-placeholder.width == 0: Rectangle {
+        if view-spinner: VerticalLayout {
+            width: 120px;
+            height: 52px;
             x: (open-w - self.width) / 2;
             y: load-top + (load-h - self.height) / 2;
-            width: min(480px, open-w - 64px, max(0px, load-h - 32px) * 3 / 2);
-            height: self.width * 2 / 3;
-            border-radius: 6px;
-            background: surface;
-        }
-        if view-spinner: Text {
-            x: (open-w - self.width) / 2;
-            y: load-top + (load-h - self.height) / 2;
-            text: "󰔟";
-            font-size: 22px;
-            color: muted;
-            rotation-angle: mod(animation-tick() / 1ms, 1000) / 1000 * 360deg;
+            spacing: 8px;
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: "󰔟";
+                    font-size: 22px;
+                    color: muted;
+                    horizontal-alignment: center;
+                    transform-rotation: mod(animation-tick() / 1ms, 1000) / 1000 * 360deg;
+                }
+            }
+            Text {
+                text: "Loading…";
+                font-size: 11px;
+                color: muted;
+                horizontal-alignment: center;
+            }
         }
         if view-audio && view-note == "": VerticalLayout {
             x: 0px;
@@ -4268,6 +4321,37 @@ export component AppWindow inherits Window {
             spacing: 12px;
             Text { text: "󰎆"; font-size: 72px; color: muted; horizontal-alignment: center; }
             Text { text: view-name; font-size: 13px; color: text; horizontal-alignment: center; overflow: elide; }
+        }
+        if view-fail-title != "" && view-note == "": VerticalLayout {
+            x: 0px;
+            width: open-w;
+            alignment: center;
+            spacing: 0px;
+            HorizontalLayout {
+                alignment: center;
+                Text { text: "󰈟"; font-size: 48px; color: muted; horizontal-alignment: center; }
+            }
+            Rectangle { height: 12px; }
+            Text { text: view-fail-title; font-size: 13px; font-weight: 700; color: text; horizontal-alignment: center; wrap: word-wrap; }
+            Rectangle { height: 6px; }
+            HorizontalLayout {
+                alignment: center;
+                Text { text: view-fail-reason; font-size: 11px; color: muted; horizontal-alignment: center; wrap: word-wrap; width: min(440px, open-w - 48px); }
+            }
+            Rectangle { height: 16px; }
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 112px;
+                    height: 34px;
+                    border-radius: 6px;
+                    background: fail-touch.has-hover ? hover : surface;
+                    border-width: 1px;
+                    border-color: hairline;
+                    Text { text: "Open with…"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                    fail-touch := TouchArea { mouse-cursor: pointer; clicked => { root.view-choose-app(); } }
+                }
+            }
         }
         if view-note != "": VerticalLayout {
             x: 0px;
@@ -4312,8 +4396,8 @@ export component AppWindow inherits Window {
                 Text { text: view-name; font-size: 13px; font-weight: 700; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                 Text { text: view-counter; font-size: 11px; color: muted; vertical-alignment: center; }
                 // Open with: the desktop's default player, secondary to
-                // playing here.
-                if view-playing: Text {
+                // playing here; also the way out of a still that didn't decode.
+                if view-playing || view-fail-title != "": Text {
                     text: "󰏌"; font-size: 16px; width: 20px; color: open-touch.has-hover ? accent : text; vertical-alignment: center;
                     open-touch := TouchArea { mouse-cursor: pointer; clicked => { root.view-external(); } }
                 }
@@ -4347,7 +4431,7 @@ export component AppWindow inherits Window {
                 padding: 6px;
                 spacing: 4px;
                 for t[i] in view-tiles: FilmTile {
-                    shot: t.shot; current: t.current; ring: root.accent; video: t.video; audio: t.audio; ink: root.muted;
+                    shot: t.shot; current: t.current; ring: root.accent; video: t.video; audio: t.audio; ink: root.muted; badge: t.badge;
                     TouchArea { clicked => { root.view-go(i); } }
                 }
             }
@@ -4751,7 +4835,8 @@ export component AppWindow inherits Window {
         // Same rules as the live viewer above: the panel docks from 720 up.
         property <bool> info-docked: parent.width >= 720px;
         property <bool> is-video: viewer == "video" || viewer == "scrub" || viewer == "resume";
-        property <bool> is-info: viewer == "info" || viewer == "info-exif" || viewer == "info-exif-partial" || viewer == "info-no-exif" || viewer == "info-location-shown";
+        property <bool> is-info: viewer == "info" || viewer == "info-exif" || viewer == "info-exif-partial" || viewer == "info-no-exif" || viewer == "info-location-shown" || viewer == "heic";
+        property <bool> is-heic: viewer == "heic" || viewer == "decoding" || viewer == "decode-error";
         property <bool> is-show: viewer == "slideshow" || viewer == "slideshow-controls" || viewer == "slideshow-paused" || viewer == "slideshow-interval" || viewer == "slideshow-end";
         // The slideshow hides the chrome; it is back once the show ends.
         property <bool> chrome-on: viewer != "hidden" && (!is-show || viewer == "slideshow-end");
@@ -4767,6 +4852,60 @@ export component AppWindow inherits Window {
             height: parent.height;
             source: @image-url("../assets/viewer/dune-sunset.png");
             image-fit: contain;
+        }
+        if viewer == "heic": Image {
+            x: 0px;
+            y: 0px;
+            width: open-w;
+            height: parent.height;
+            source: @image-url("../assets/viewer/heic-gradient.png");
+            image-fit: contain;
+        }
+        if viewer == "decoding": Rectangle {
+            // The spinner and "Loading…" after 150 ms, straight on the canvas.
+            VerticalLayout {
+                width: 120px;
+                height: 52px;
+                x: (open-w - self.width) / 2;
+                y: (parent.height - 64px - 144px - self.height) / 2 + 64px;
+                spacing: 8px;
+                alignment: center;
+                HorizontalLayout {
+                    alignment: center;
+                    Text { text: "󰔟"; font-size: 22px; color: muted; horizontal-alignment: center; }
+                }
+                Text { text: "Loading…"; font-size: 11px; color: muted; horizontal-alignment: center; }
+            }
+        }
+        if viewer == "decode-error": VerticalLayout {
+            x: 0px;
+            width: open-w;
+            alignment: center;
+            spacing: 0px;
+            HorizontalLayout {
+                alignment: center;
+                Text { text: "󰈟"; font-size: 48px; color: muted; horizontal-alignment: center; }
+            }
+            Rectangle { height: 12px; }
+            Text { text: "Can't preview this HEIC image"; font-size: 13px; font-weight: 700; color: text; horizontal-alignment: center; wrap: word-wrap; }
+            Rectangle { height: 6px; }
+            HorizontalLayout {
+                alignment: center;
+                Text { text: "It may be damaged or use an unsupported HEIC format."; font-size: 11px; color: muted; horizontal-alignment: center; wrap: word-wrap; width: min(440px, open-w - 48px); }
+            }
+            Rectangle { height: 16px; }
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 112px;
+                    height: 34px;
+                    border-radius: 6px;
+                    background: surface;
+                    border-width: 1px;
+                    border-color: hairline;
+                    Text { text: "Open with…"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
         }
         if viewer == "zoom": Image {
             source: @image-url("../assets/viewer/dune-sunset.png");
@@ -4798,9 +4937,10 @@ export component AppWindow inherits Window {
                 padding-right: 12px;
                 spacing: 12px;
                 Text { text: "󰁍"; font-size: 16px; color: text; vertical-alignment: center; }
-                Text { text: viewer == "video" || viewer == "scrub" || viewer == "resume" ? "speeder-run.mp4" : "dune-sunset-0412.jpg"; font-size: 13px; font-weight: 700; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                Text { text: "6 / 248"; font-size: 11px; color: muted; vertical-alignment: center; }
-                Text { text: "󰋽"; font-size: 16px; color: text; vertical-alignment: center; }
+                Text { text: viewer == "video" || viewer == "scrub" || viewer == "resume" ? "speeder-run.mp4" : is-heic ? "cantina-band.heic" : "dune-sunset-0412.jpg"; font-size: 13px; font-weight: 700; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                Text { text: is-heic ? "4 / 9" : "6 / 248"; font-size: 11px; color: muted; vertical-alignment: center; }
+                if viewer == "decode-error": Text { text: "󰏌"; font-size: 16px; color: text; vertical-alignment: center; }
+                Text { text: "󰋽"; font-size: 16px; color: viewer == "heic" ? accent : text; vertical-alignment: center; }
                 Text { text: "󰐊"; font-size: 16px; color: text; vertical-alignment: center; }
                 Text { text: "󰇘"; font-size: 16px; color: text; vertical-alignment: center; }
             }
@@ -4824,7 +4964,7 @@ export component AppWindow inherits Window {
                 FilmTile { shot: @image-url("../assets/viewer/tile-a.png"); current: false; ring: root.accent; }
                 FilmTile { shot: @image-url("../assets/viewer/tile-b.png"); current: false; ring: root.accent; }
                 FilmTile { shot: @image-url("../assets/viewer/tile-c.png"); current: false; ring: root.accent; }
-                FilmTile { shot: @image-url("../assets/viewer/tile-d.png"); current: false; ring: root.accent; }
+                FilmTile { shot: @image-url("../assets/viewer/heic-gradient.png"); current: false; ring: root.accent; badge: is-heic ? "HEIC" : ""; }
                 FilmTile { shot: @image-url("../assets/viewer/tile-e.png"); current: false; ring: root.accent; }
                 FilmTile { shot: @image-url("../assets/viewer/dune-sunset.png"); current: true; ring: root.accent; }
                 FilmTile { shot: @image-url("../assets/viewer/tile-f.png"); current: false; ring: root.accent; }

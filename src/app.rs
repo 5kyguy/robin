@@ -946,6 +946,16 @@ impl Controller {
         }
     }
 
+    /// The error view's [Open with…]: the Open with… chooser for the open
+    /// item, as the file menu's Open with… opens it. The top bar's `󰏌`
+    /// keeps handing the file to the saved or desktop default app.
+    pub fn viewer_choose_app(&self) -> Action {
+        match self.viewer.as_ref() {
+            Some(v) => Action::ChooseApp(self.dir.join(v.current())),
+            None => Action::None,
+        }
+    }
+
     /// A drag on the picture moved (`dx`, `dy`) screen pixels.
     pub fn viewer_pan(&mut self, dx: f32, dy: f32) -> Action {
         let (image, view) = self.view_geom.get();
@@ -2442,7 +2452,13 @@ impl Controller {
                     hovered: false,
                     hidden: e.is_hidden(),
                     role: file_icon(e.is_dir, &e.extension()).1,
-                    badge: SharedString::new(),
+                    badge: if e.is_dir {
+                        SharedString::new()
+                    } else {
+                        crate::heic::badge(Path::new(&e.name))
+                            .unwrap_or_default()
+                            .into()
+                    },
                     cut: self.clip.is_cut(&self.dir, &e.name),
                     drop: target == Some(i),
                     drop_refused: refused == Some(i),
@@ -3818,7 +3834,7 @@ pub fn land_reads() {
             let read = ticket.perform();
             with_state(|ui, st| landed(&ui, st, read));
         } else if let Some(job) = PENDING_DECODES.with(|p| p.borrow_mut().pop_front()) {
-            let done = job.perform();
+            let done = guard_decode(job);
             with_state(|ui, st| decode_landed(&ui, st, done));
         } else if let Some((gen, job)) = PENDING_STATS.with(|p| p.borrow_mut().pop_front()) {
             let report = job.perform();
@@ -6203,6 +6219,13 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
             apply(&ui, &st_ve, action);
         }
     });
+    let (w_vc, st_vc) = (ui.as_weak(), state.clone());
+    ui.on_view_choose_app(move || {
+        let action = st_vc.borrow().ctl.viewer_choose_app();
+        if let Some(ui) = w_vc.upgrade() {
+            apply(&ui, &st_vc, action);
+        }
+    });
     ui.on_key(move |text, ctrl, shift, alt| {
         if let Some(ui) = w.upgrade() {
             // Where the list is, for a menu opened under a row.
@@ -7329,6 +7352,9 @@ const SHOWN_SIDE: u32 = 4096;
 const TILE_CACHE: usize = 64;
 /// Longest side of a filmstrip tile's pixels.
 const TILE_SIDE: u32 = 144;
+/// A decode still running shows the spinner and "Loading…" only after
+/// this long, so fast JPEGs never flicker.
+const LOADING_AFTER_MS: u64 = 150;
 
 /// A tile: its blurred stand-in and it as shown, or `None` when it has
 /// no picture (videos without a cached frame).
@@ -7420,6 +7446,7 @@ fn prepare(img: &image::RgbaImage, turns: u8, max: u32) -> Px {
 }
 
 /// Work for a decode thread.
+#[derive(Clone)]
 enum DecodeJob {
     Full {
         gen: u64,
@@ -7439,6 +7466,23 @@ enum DecodeJob {
         paths: Vec<PathBuf>,
         cache: Option<PathBuf>,
     },
+}
+
+#[cfg(test)]
+impl DecodeJob {
+    /// Tests name a file `panic-decode…` to make its decode panic.
+    fn names_panic(&self) -> bool {
+        let named = |p: &Path| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("panic-decode"))
+        };
+        match self {
+            DecodeJob::Full { path, .. }
+            | DecodeJob::Pre { path, .. }
+            | DecodeJob::Turn { path, .. } => named(path),
+            DecodeJob::Tiles { paths, .. } => paths.iter().any(|p| named(p)),
+        }
+    }
 }
 
 /// A finished [`DecodeJob`], sent back to the UI thread. Plain pixels:
@@ -7468,6 +7512,10 @@ enum DecodeDone {
 
 impl DecodeJob {
     fn perform(self) -> DecodeDone {
+        #[cfg(test)]
+        if self.names_panic() {
+            panic!("test: decoder panic");
+        }
         match self {
             DecodeJob::Full { gen, ticket, path } => {
                 let (pic, photo) = decode_full(&path);
@@ -7513,6 +7561,55 @@ impl DecodeJob {
     }
 }
 
+/// What `job` becomes if decoding it panics: no picture, and the same
+/// ticket, generation and paths, so it lands like any other failure and
+/// frees its slot.
+fn panicked(job: DecodeJob) -> DecodeDone {
+    let unreadable = || {
+        (
+            Err(crate::picture::Why::Unreadable),
+            crate::photo::Photo::default(),
+        )
+    };
+    match job {
+        DecodeJob::Full { gen, ticket, path } => DecodeDone::Full {
+            gen,
+            ticket,
+            path,
+            pic: Err(crate::picture::Why::Unreadable),
+            photo: crate::photo::Photo::default(),
+        },
+        DecodeJob::Pre { gen, path } => DecodeDone::Pre {
+            gen,
+            pre: unreadable(),
+            path,
+        },
+        // Landed for another turn count, so it is dropped as stale and
+        // the picture stays as it was.
+        DecodeJob::Turn {
+            gen, path, turns, ..
+        } => DecodeDone::Turn {
+            gen,
+            px: Px::new(0, 0),
+            path,
+            turns: turns.wrapping_add(1),
+        },
+        DecodeJob::Tiles { gen, paths, .. } => {
+            DecodeDone::Tiles(gen, paths.into_iter().map(|p| (p, None)).collect())
+        }
+    }
+}
+
+/// Run a decode job, turning a panic in a decoder into "unreadable".
+/// Without this a panicking decode would kill its thread before it
+/// reported back, and its [`crate::picture::MAX_IN_FLIGHT`] slot (or the
+/// filmstrip's pending tiles) would stay taken for good.
+fn guard_decode(job: DecodeJob) -> DecodeDone {
+    let failed = job.clone();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.perform()))
+        .unwrap_or_else(|_| panicked(failed))
+}
+
 /// Decode a still for the viewer with its EXIF, on a worker.
 fn decode_full(path: &Path) -> Preloaded {
     match crate::picture::full(path) {
@@ -7531,12 +7628,79 @@ fn start_decode(job: DecodeJob) {
         return;
     }
     std::thread::spawn(move || {
-        let done = job.perform();
+        let done = guard_decode(job);
         let _ = slint::invoke_from_event_loop(move || {
             with_state(|ui, st| decode_landed(&ui, st, done));
         });
     });
 }
+
+thread_local! {
+    static SHOW_SKIP_QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// During a slideshow, a still whose decode failed (corrupt, or a HEIC
+/// variant Robin can't decode) is skipped rather than shown as an error:
+/// the show moves on to the next still, as its timer would. A slow
+/// decode is not a failure, so it is waited for. Returns true when every
+/// still failed and none played, so the show stopped on the error view.
+fn skip_undecodable_slide(ui: &AppWindow, st: &Shared) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let mut s = st.borrow_mut();
+        let dir = s.ctl.dir.clone();
+        let Some(v) = s.ctl.viewer.as_ref().filter(|v| v.show.is_some()) else {
+            return false;
+        };
+        let path = dir.join(v.current());
+        let (failed, decoded) = {
+            let pics = s.pics.borrow();
+            let failed = pics
+                .full
+                .as_ref()
+                .is_some_and(|f| f.0 == path && f.1.is_err())
+                || pics
+                    .pre
+                    .as_ref()
+                    .is_some_and(|p| p.0 == path && p.1 .0.is_err());
+            let decoded = pics
+                .full
+                .as_ref()
+                .is_some_and(|f| f.0 == path && f.1.is_ok())
+                || pics.shown.as_ref().is_some_and(|p| p.0 == path);
+            (failed, decoded)
+        };
+        if !failed {
+            if decoded {
+                if let Some(v) = s.ctl.viewer.as_mut() {
+                    v.show_decoded(true);
+                }
+            }
+            return false;
+        }
+        let v = s.ctl.viewer.as_mut().expect("checked above");
+        if v.show_decoded(false) {
+            // Every still in the folder failed, and none played.
+            return true;
+        }
+        if !seen.insert(v.index) {
+            // Round again: every still left in the show is broken.
+            return false;
+        }
+        match v.show_next() {
+            // Every other still is gone or this is the last one.
+            None => return false,
+            Some(i) => {
+                v.go(i);
+            }
+        }
+        drop(s);
+        let _ = ui;
+    }
+}
+
+/// The muted toast after a show that couldn't play any photo.
+const SHOW_NONE_PLAYED: &str = "Couldn't play any photos in this folder";
 
 /// A decode finished: keep it if it is still wanted, start what waited.
 fn decode_landed(ui: &AppWindow, st: &Shared, done: DecodeDone) {
@@ -7613,7 +7777,15 @@ fn decode_landed(ui: &AppWindow, st: &Shared, done: DecodeDone) {
             }
         }
     }
-    sync_viewer(ui, &s);
+    drop(s);
+    let mut none_played = skip_undecodable_slide(ui, st);
+    sync_viewer(ui, &st.borrow());
+    // The next still may have been decoded ahead and failed too.
+    none_played |= skip_undecodable_slide(ui, st);
+    sync_viewer(ui, &st.borrow());
+    if none_played {
+        show_toast(ui, st, "", SHOW_NONE_PLAYED.into(), Vec::new(), false, "");
+    }
 }
 
 /// Start a program detached from Robin: no shared stdio, and a thread
@@ -7719,6 +7891,32 @@ pub fn tilde(path: &Path, home: Option<&Path>) -> String {
 }
 
 /// The FILE section of the info panel.
+/// The viewer's error state for a still that didn't decode: a headline
+/// and a short reason, never the decoder's own message.
+fn decode_failure(path: &Path, why: &crate::picture::Why) -> (String, String) {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let title = match ext.as_str() {
+        "heic" => "Can't preview this HEIC image",
+        "heif" => "Can't preview this HEIF image",
+        _ => "Couldn't open this photo",
+    };
+    let reason = match why {
+        crate::picture::Why::TooLarge(..) => why.line(),
+        _ if matches!(ext.as_str(), "heic" | "heif") => {
+            format!(
+                "It may be damaged or use an unsupported {} format.",
+                ext.to_ascii_uppercase()
+            )
+        }
+        _ => "It may be damaged, or isn't a picture Robin can read".into(),
+    };
+    (title.into(), reason)
+}
+
 pub fn file_facts(
     name: &str,
     len: u64,
@@ -8105,7 +8303,7 @@ fn sync_still(ui: &AppWindow, s: &State, path: &Path) -> Option<(u32, u32)> {
         let timer = slint::Timer::default();
         timer.start(
             slint::TimerMode::SingleShot,
-            Duration::from_millis(300),
+            Duration::from_millis(LOADING_AFTER_MS),
             move || {
                 if let Some(ui) = w.upgrade() {
                     ui.set_view_spinner(true);
@@ -8172,6 +8370,8 @@ fn sync_still(ui: &AppWindow, s: &State, path: &Path) -> Option<(u32, u32)> {
                 crate::viewer::Zoom::Scale(z) => z,
             });
             ui.set_view_note(SharedString::new());
+            ui.set_view_fail_title(SharedString::new());
+            ui.set_view_fail_reason(SharedString::new());
             ui.set_view_zoom(match v.zoom {
                 crate::viewer::Zoom::Fit => SharedString::new(),
                 crate::viewer::Zoom::Scale(z) => crate::viewer::percent(z).into(),
@@ -8183,11 +8383,15 @@ fn sync_still(ui: &AppWindow, s: &State, path: &Path) -> Option<(u32, u32)> {
             ui.set_view_image(slint::Image::default());
             ui.set_view_px_w(0.0);
             ui.set_view_px_h(0.0);
-            ui.set_view_note(if quiet {
-                SharedString::new()
+            ui.set_view_note(SharedString::new());
+            if quiet {
+                ui.set_view_fail_title(SharedString::new());
+                ui.set_view_fail_reason(SharedString::new());
             } else {
-                why.line().into()
-            });
+                let (title, reason) = decode_failure(&path, why);
+                ui.set_view_fail_title(title.into());
+                ui.set_view_fail_reason(reason.into());
+            }
             ui.set_view_zoom(SharedString::new());
             None
         }
@@ -8221,6 +8425,7 @@ fn sync_viewer_tail(ui: &AppWindow, s: &State, name: &str, dims: Option<(u32, u3
             current: i == v.index,
             video: crate::viewer::media(&p) == Some(crate::viewer::Media::Video),
             audio: crate::viewer::media(&p) == Some(crate::viewer::Media::Audio),
+            badge: crate::heic::badge(&p).unwrap_or_default().into(),
         });
     }
     // One batch of tiles at a time, so scrubbing can't pile them up. On a
@@ -8332,6 +8537,32 @@ pub fn script_show_tick() {
 /// crossfade, the slide timer and the preload of the next still.
 fn sync_show(ui: &AppWindow, s: &State) {
     let clock = &s.show;
+    // A still decoded ahead and adopted here can turn out broken; the
+    // skip runs right after this redraw, once the state is free again.
+    if let Some(v) = s.ctl.viewer.as_ref().filter(|v| v.show.is_some()) {
+        let path = s.ctl.dir.join(v.current());
+        let pics = s.pics.borrow();
+        if pics
+            .full
+            .as_ref()
+            .is_some_and(|f| f.0 == path && f.1.is_err())
+            && !SHOW_SKIP_QUEUED.with(|q| q.replace(true))
+        {
+            let w = ui.as_weak();
+            let _ = slint::invoke_from_event_loop(move || {
+                SHOW_SKIP_QUEUED.with(|q| q.set(false));
+                if let Some(ui) = w.upgrade() {
+                    with_state(|ui2, st| {
+                        let _ = ui2;
+                        if skip_undecodable_slide(&ui, st) {
+                            show_toast(&ui, st, "", SHOW_NONE_PLAYED.into(), Vec::new(), false, "");
+                        }
+                        redraw(&ui, &st.borrow());
+                    });
+                }
+            });
+        }
+    }
     let ctl = &s.ctl;
     // "End of slideshow" [Restart]: an info toast over the viewer, which
     // goes after 8s like any toast with a button.
@@ -9909,7 +10140,8 @@ pub fn kind_name(ext: &str) -> String {
         "png" => "PNG image",
         "gif" => "GIF image",
         "webp" => "WebP image",
-        "heic" | "heif" => "HEIC image",
+        "heic" => "HEIC image",
+        "heif" => "HEIF image",
         "svg" => "SVG image",
         "tif" | "tiff" => "TIFF image",
         "raw" | "cr2" | "nef" | "arw" | "dng" => "Raw image",
@@ -11414,6 +11646,79 @@ mod tests {
         assert_eq!(Why::Video.line(), "A video, not a still");
         assert_eq!(Why::Unreadable.line(), "Can't read this file");
         let _ = fs::remove_dir_all(&dir);
+
+        // A real HEIC decodes, turned upright by its container.
+        let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata");
+        let (img, photo) = full(&fx.join("libheif_grid.heic")).unwrap();
+        assert_eq!(img.dimensions(), (136, 200));
+        assert_eq!(photo.orientation, 6, "EXIF is read from HEIC");
+        let t = tile(&fx.join("libheif_grid.heic"), 100, None).unwrap();
+        assert_eq!(t.dimensions(), (68, 100));
+    }
+
+    #[test]
+    fn a_panicking_decode_lands_as_unreadable_and_frees_its_slot() {
+        use crate::picture::Decodes;
+        let quiet = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let panic_path = PathBuf::from("/pics/panic-decode.heic");
+        let mut d: Decodes<PathBuf> = Decodes::default();
+        let a = d.request(panic_path.clone()).unwrap();
+        let b = d.request(PathBuf::from("/pics/b.jpg")).unwrap();
+        assert!(
+            d.request(PathBuf::from("/pics/c.jpg")).is_none(),
+            "both slots taken"
+        );
+        assert_eq!(d.running(), 2);
+
+        let done = guard_decode(DecodeJob::Full {
+            gen: 1,
+            ticket: a.0,
+            path: panic_path.clone(),
+        });
+        match done {
+            DecodeDone::Full { ticket, pic, .. } => {
+                assert_eq!(ticket, a.0, "same ticket, so it is counted off");
+                assert_eq!(pic.unwrap_err(), crate::picture::Why::Unreadable);
+            }
+            _ => panic!("a Full job lands as Full"),
+        }
+        let (_, next) = d.finish(a.0);
+        assert_eq!(
+            next.map(|n| n.1),
+            Some(PathBuf::from("/pics/c.jpg")),
+            "slot freed"
+        );
+
+        match guard_decode(DecodeJob::Pre {
+            gen: 1,
+            path: panic_path.clone(),
+        }) {
+            DecodeDone::Pre { pre, .. } => {
+                assert_eq!(pre.0.unwrap_err(), crate::picture::Why::Unreadable)
+            }
+            _ => panic!("a Pre job lands as Pre"),
+        }
+        match guard_decode(DecodeJob::Tiles {
+            gen: 1,
+            paths: vec![panic_path.clone(), PathBuf::from("/pics/b.jpg")],
+            cache: None,
+        }) {
+            DecodeDone::Tiles(_, tiles) => {
+                assert_eq!(tiles.len(), 2, "every pending tile is answered");
+                assert!(tiles.iter().all(|(_, t)| t.is_none()));
+            }
+            _ => panic!("a Tiles job lands as Tiles"),
+        }
+        let _ = b;
+        // A decode that doesn't panic is untouched.
+        let ok = guard_decode(DecodeJob::Tiles {
+            gen: 1,
+            paths: vec![],
+            cache: None,
+        });
+        assert!(matches!(ok, DecodeDone::Tiles(_, t) if t.is_empty()));
+        std::panic::set_hook(quiet);
     }
 
     #[test]
@@ -13837,6 +14142,11 @@ mod tests {
             c.viewer_external(),
             Action::Launch(vec!["xdg-open".into(), c.dir.join("a.jpg").into()]),
             "nothing saved: the desktop's opener"
+        );
+        assert_eq!(
+            c.viewer_choose_app(),
+            Action::ChooseApp(c.dir.join("a.jpg")),
+            "the error view's [Open with…] opens the Open with… chooser"
         );
         crate::apps::save_default(&c.env.apps, "image/jpeg", "gimp.desktop").unwrap();
         assert_eq!(

@@ -25,6 +25,8 @@ kamadak-exif = "0.6"
 unicode-segmentation = "1.13.3"
 unicode-width = "0.2.3"
 unicode-normalization = "0.1.26"
+# HEIC/HEIF stills, pure Rust (MIT OR Apache-2.0); pulls in rust_h265 only.
+heif-oxide = "0.4"
 
 [dev-dependencies]
 # Reads the bundled font's cmap, so a glyph codepoint is checked, not assumed.
