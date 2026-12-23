@@ -3634,6 +3634,8 @@ struct State {
     chrome_timer: slint::Timer,
     /// The slideshow's timers and what they were armed for.
     show: ShowClock,
+    /// Keeps the screen awake while a slideshow plays (src/awake.rs).
+    awake: RefCell<crate::awake::Keeper>,
     /// Live refresh: the watch on `ctl.dir`, its debounce and poll timer.
     watch: Option<crate::watch::Watch>,
     /// Set while the open folder can't be watched.
@@ -5934,6 +5936,11 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         arm_timer: slint::Timer::default(),
         chrome_timer: slint::Timer::default(),
         show: ShowClock::default(),
+        awake: RefCell::new(if SCRIPTED.with(|s| s.get()) {
+            crate::awake::Keeper::inert()
+        } else {
+            crate::awake::Keeper::default()
+        }),
         watch: None,
         fallback: None,
         debounce: debounce(),
@@ -8546,6 +8553,9 @@ pub fn script_show_tick() {
 /// crossfade, the slide timer and the preload of the next still.
 fn sync_show(ui: &AppWindow, s: &State) {
     let clock = &s.show;
+    // Every redraw of the viewer comes through here, so the screen is
+    // kept awake exactly while a show is running and not paused.
+    s.awake.borrow_mut().set(crate::awake::wanted(&s.ctl));
     // A still decoded ahead and adopted here can turn out broken; the
     // skip runs right after this redraw, once the state is free again.
     if let Some(v) = s.ctl.viewer.as_ref().filter(|v| v.show.is_some()) {

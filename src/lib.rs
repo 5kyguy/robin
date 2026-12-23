@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod apps;
+pub mod awake;
 pub mod cli;
 pub mod clipboard;
 pub mod delegate;
