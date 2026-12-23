@@ -102,7 +102,9 @@ pub fn full(path: &Path) -> Result<(RgbaImage, crate::photo::Photo), Why> {
     let data = read_bytes(path)?;
     check_size(&data)?;
     let img = decode_full_bytes(&data)?;
-    let photo = crate::photo::read(path);
+    // The file is already in memory: parse its EXIF from there instead
+    // of opening it a second time (slow on phones and gvfs mounts).
+    let photo = crate::photo::parse(&data);
     Ok((orient(img, &data, photo.orientation), photo))
 }
 
@@ -128,8 +130,14 @@ pub fn tile(path: &Path, side: u32) -> Result<RgbaImage, Why> {
             decode_full_bytes(&data)?
         }
     };
-    // The thumbnail carries its own orientation, like the picture.
-    let img = orient(img, &data, crate::photo::read(path).orientation);
+    // The thumbnail carries its own orientation, like the picture. When
+    // the container already turned it, EXIF isn't read at all.
+    let exif = if container_oriented(&data) {
+        1
+    } else {
+        crate::photo::parse(&data).orientation
+    };
+    let img = orient(img, &data, exif);
     Ok(if img.width() > side || img.height() > side {
         image::DynamicImage::ImageRgba8(img)
             .thumbnail(side, side)

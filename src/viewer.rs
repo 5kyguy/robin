@@ -83,6 +83,10 @@ pub struct Viewer {
     pub location_shown: bool,
     /// The show ran off the last still: "End of slideshow" [Restart].
     pub show_ended: bool,
+    /// During a show: whether any slide decoded and was shown.
+    pub show_played: bool,
+    /// During a show: the stills whose decode failed.
+    pub show_failed: std::collections::HashSet<usize>,
 }
 
 /// How far one arrow key pans, in screen pixels.
@@ -124,6 +128,8 @@ impl Viewer {
             show_setup: (crate::slideshow::DEFAULT_INTERVAL, false),
             location_shown: false,
             show_ended: false,
+            show_played: false,
+            show_failed: std::collections::HashSet::new(),
         })
     }
 

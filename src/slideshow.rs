@@ -117,6 +117,8 @@ impl Viewer {
         self.chrome_hidden = false;
         let (interval, looping) = self.show_setup;
         self.show_ended = false;
+        self.show_played = false;
+        self.show_failed.clear();
         self.show = Some(Show {
             paused: false,
             interval,
@@ -138,7 +140,29 @@ impl Viewer {
 
     /// Esc (first press), `S` again, or the pill's stop: back to the plain
     /// viewer on the current still, chrome showing.
+    /// A slide's decode came back, ok or failed. Returns true when the
+    /// show should stop because no still in the folder could be played:
+    /// every still failed and none was shown. The show is stopped then,
+    /// back on the plain viewer with its chrome, on the error view.
+    pub fn show_decoded(&mut self, ok: bool) -> bool {
+        if self.show.is_none() {
+            return false;
+        }
+        if ok {
+            self.show_played = true;
+            return false;
+        }
+        self.show_failed.insert(self.index);
+        let all_failed = !self.show_played && self.stills().all(|i| self.show_failed.contains(&i));
+        if all_failed {
+            self.stop_show();
+        }
+        all_failed
+    }
+
     pub fn stop_show(&mut self) {
+        self.show_played = false;
+        self.show_failed.clear();
         if let Some(show) = self.show.take() {
             self.show_setup = (show.interval, show.looping);
             if let Some(info) = show.saved_info {
@@ -569,5 +593,43 @@ mod tests {
         assert_eq!(interval_label(10), "10s");
         v.show_command("stop", &all);
         assert!(v.show.is_none());
+    }
+
+    #[test]
+    fn a_show_where_every_still_fails_stops_on_the_error_view() {
+        let mut v = viewer("a.jpg");
+        assert!(!v.show_decoded(false), "no show: nothing to stop");
+        v.start_show(&all);
+        // a.jpg, b.png, c.webp fail; d.heic and e.jpg still to try.
+        for name in ["a.jpg", "b.png", "c.webp"] {
+            assert_eq!(v.current(), name);
+            assert!(!v.show_decoded(false), "{name}: stills left to try");
+            let next = v.show_next().unwrap();
+            v.go(next);
+        }
+        assert_eq!(v.current(), "d.heic");
+        assert!(!v.show_decoded(false));
+        let next = v.show_next().unwrap();
+        v.go(next);
+        assert_eq!(v.current(), "e.jpg");
+        assert!(v.show_decoded(false), "every still failed");
+        assert!(v.show.is_none(), "the show stopped");
+        assert!(!v.show_ended, "not the end-of-slideshow toast");
+        assert!(!v.chrome_hidden, "chrome is back");
+        assert_eq!(v.current(), "e.jpg", "stays on the error view");
+        assert!(v.show_failed.is_empty());
+
+        // One slide played: a later run of failures doesn't claim none did.
+        v.start_show(&all);
+        assert_eq!(v.current(), "e.jpg");
+        v.go(0);
+        assert!(!v.show_decoded(true));
+        for _ in 0..5 {
+            assert!(!v.show_decoded(false));
+            if let Some(next) = v.show_next() {
+                v.go(next);
+            }
+        }
+        assert!(v.show.is_some(), "the show keeps going");
     }
 }

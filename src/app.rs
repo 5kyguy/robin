@@ -946,6 +946,16 @@ impl Controller {
         }
     }
 
+    /// The error view's [Open with…]: the Open with… chooser for the open
+    /// item, as the file menu's Open with… opens it. The top bar's `󰏌`
+    /// keeps handing the file to the saved or desktop default app.
+    pub fn viewer_choose_app(&self) -> Action {
+        match self.viewer.as_ref() {
+            Some(v) => Action::ChooseApp(self.dir.join(v.current())),
+            None => Action::None,
+        }
+    }
+
     /// A drag on the picture moved (`dx`, `dy`) screen pixels.
     pub fn viewer_pan(&mut self, dx: f32, dy: f32) -> Action {
         let (image, view) = self.view_geom.get();
@@ -6209,6 +6219,13 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
             apply(&ui, &st_ve, action);
         }
     });
+    let (w_vc, st_vc) = (ui.as_weak(), state.clone());
+    ui.on_view_choose_app(move || {
+        let action = st_vc.borrow().ctl.viewer_choose_app();
+        if let Some(ui) = w_vc.upgrade() {
+            apply(&ui, &st_vc, action);
+        }
+    });
     ui.on_key(move |text, ctrl, shift, alt| {
         if let Some(ui) = w.upgrade() {
             // Where the list is, for a menu opened under a row.
@@ -7625,38 +7642,54 @@ thread_local! {
 /// During a slideshow, a still whose decode failed (corrupt, or a HEIC
 /// variant Robin can't decode) is skipped rather than shown as an error:
 /// the show moves on to the next still, as its timer would. A slow
-/// decode is not a failure, so it is waited for. If every still left is
-/// broken, the show stops where it is.
-fn skip_undecodable_slide(ui: &AppWindow, st: &Shared) {
+/// decode is not a failure, so it is waited for. Returns true when every
+/// still failed and none played, so the show stopped on the error view.
+fn skip_undecodable_slide(ui: &AppWindow, st: &Shared) -> bool {
     let mut seen = std::collections::HashSet::new();
     loop {
         let mut s = st.borrow_mut();
         let dir = s.ctl.dir.clone();
         let Some(v) = s.ctl.viewer.as_ref().filter(|v| v.show.is_some()) else {
-            return;
+            return false;
         };
         let path = dir.join(v.current());
-        let failed = {
+        let (failed, decoded) = {
             let pics = s.pics.borrow();
-            pics.full
+            let failed = pics
+                .full
                 .as_ref()
                 .is_some_and(|f| f.0 == path && f.1.is_err())
                 || pics
                     .pre
                     .as_ref()
-                    .is_some_and(|p| p.0 == path && p.1 .0.is_err())
+                    .is_some_and(|p| p.0 == path && p.1 .0.is_err());
+            let decoded = pics
+                .full
+                .as_ref()
+                .is_some_and(|f| f.0 == path && f.1.is_ok())
+                || pics.shown.as_ref().is_some_and(|p| p.0 == path);
+            (failed, decoded)
         };
         if !failed {
-            return;
-        }
-        if !seen.insert(v.index) {
-            // Round again: every still in the show is broken.
-            return;
+            if decoded {
+                if let Some(v) = s.ctl.viewer.as_mut() {
+                    v.show_decoded(true);
+                }
+            }
+            return false;
         }
         let v = s.ctl.viewer.as_mut().expect("checked above");
+        if v.show_decoded(false) {
+            // Every still in the folder failed, and none played.
+            return true;
+        }
+        if !seen.insert(v.index) {
+            // Round again: every still left in the show is broken.
+            return false;
+        }
         match v.show_next() {
             // Every other still is gone or this is the last one.
-            None => return,
+            None => return false,
             Some(i) => {
                 v.go(i);
             }
@@ -7665,6 +7698,9 @@ fn skip_undecodable_slide(ui: &AppWindow, st: &Shared) {
         let _ = ui;
     }
 }
+
+/// The muted toast after a show that couldn't play any photo.
+const SHOW_NONE_PLAYED: &str = "Couldn't play any photos in this folder";
 
 /// A decode finished: keep it if it is still wanted, start what waited.
 fn decode_landed(ui: &AppWindow, st: &Shared, done: DecodeDone) {
@@ -7742,11 +7778,14 @@ fn decode_landed(ui: &AppWindow, st: &Shared, done: DecodeDone) {
         }
     }
     drop(s);
-    skip_undecodable_slide(ui, st);
+    let mut none_played = skip_undecodable_slide(ui, st);
     sync_viewer(ui, &st.borrow());
     // The next still may have been decoded ahead and failed too.
-    skip_undecodable_slide(ui, st);
+    none_played |= skip_undecodable_slide(ui, st);
     sync_viewer(ui, &st.borrow());
+    if none_played {
+        show_toast(ui, st, "", SHOW_NONE_PLAYED.into(), Vec::new(), false, "");
+    }
 }
 
 /// Start a program detached from Robin: no shared stdio, and a thread
@@ -7868,7 +7907,10 @@ fn decode_failure(path: &Path, why: &crate::picture::Why) -> (String, String) {
     let reason = match why {
         crate::picture::Why::TooLarge(..) => why.line(),
         _ if matches!(ext.as_str(), "heic" | "heif") => {
-            "It may be damaged, or use a HEIC variant Robin can't decode yet".into()
+            format!(
+                "It may be damaged or use an unsupported {} format.",
+                ext.to_ascii_uppercase()
+            )
         }
         _ => "It may be damaged, or isn't a picture Robin can read".into(),
     };
@@ -8512,7 +8554,9 @@ fn sync_show(ui: &AppWindow, s: &State) {
                 if let Some(ui) = w.upgrade() {
                     with_state(|ui2, st| {
                         let _ = ui2;
-                        skip_undecodable_slide(&ui, st);
+                        if skip_undecodable_slide(&ui, st) {
+                            show_toast(&ui, st, "", SHOW_NONE_PLAYED.into(), Vec::new(), false, "");
+                        }
                         redraw(&ui, &st.borrow());
                     });
                 }
@@ -14098,6 +14142,11 @@ mod tests {
             c.viewer_external(),
             Action::Launch(vec!["xdg-open".into(), c.dir.join("a.jpg").into()]),
             "nothing saved: the desktop's opener"
+        );
+        assert_eq!(
+            c.viewer_choose_app(),
+            Action::ChooseApp(c.dir.join("a.jpg")),
+            "the error view's [Open with…] opens the Open with… chooser"
         );
         crate::apps::save_default(&c.env.apps, "image/jpeg", "gimp.desktop").unwrap();
         assert_eq!(

@@ -884,6 +884,8 @@ component FilmTile inherits Rectangle {
         text: audio ? "󰎆" : video ? "󰕧" : "󰈟";
         width: parent.width;
         height: parent.height;
+        // With a chip in the corner, sit a little lower so they don't touch.
+        y: badge != "" ? 3px : 0px;
         font-size: 20px;
         color: ink;
         horizontal-alignment: center;
@@ -912,10 +914,10 @@ component FilmTile inherits Rectangle {
         border-width: 2px;
         border-color: ring;
     }
-    // HEIC/HEIF chip, top-left (DESIGN §3).
+    // HEIC/HEIF chip, top-left (DESIGN §3), 4px in like the grid's.
     if badge != "": Rectangle {
-        x: 3px;
-        y: 3px;
+        x: 4px;
+        y: 4px;
         height: 13px;
         width: film-badge.preferred-width + 6px;
         border-radius: 2px;
@@ -1406,6 +1408,8 @@ export component AppWindow inherits Window {
     callback view-go(int);
     callback view-key(string);
     callback view-external();
+    // The error view's [Open with…]: the Open with… chooser for this file.
+    callback view-choose-app();
     // Playback (src/mpv.rs): a video or audio file plays in the viewer
     // and the transport replaces the toolbar (DESIGN §5).
     in property <bool> view-playing: false;
@@ -4286,14 +4290,6 @@ export component AppWindow inherits Window {
             image-fit: contain;
             image-rendering: smooth;
         }
-        if view-loading && view-placeholder.width == 0: Rectangle {
-            x: (open-w - self.width) / 2;
-            y: load-top + (load-h - self.height) / 2;
-            width: min(480px, open-w - 64px, max(0px, load-h - 32px) * 3 / 2);
-            height: self.width * 2 / 3;
-            border-radius: 6px;
-            background: surface;
-        }
         if view-spinner: VerticalLayout {
             width: 120px;
             height: 52px;
@@ -4340,7 +4336,7 @@ export component AppWindow inherits Window {
             Rectangle { height: 6px; }
             HorizontalLayout {
                 alignment: center;
-                Text { text: view-fail-reason; font-size: 11px; color: muted; horizontal-alignment: center; wrap: word-wrap; width: min(360px, open-w - 48px); }
+                Text { text: view-fail-reason; font-size: 11px; color: muted; horizontal-alignment: center; wrap: word-wrap; width: min(440px, open-w - 48px); }
             }
             Rectangle { height: 16px; }
             HorizontalLayout {
@@ -4353,7 +4349,7 @@ export component AppWindow inherits Window {
                     border-width: 1px;
                     border-color: hairline;
                     Text { text: "Open with…"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
-                    fail-touch := TouchArea { mouse-cursor: pointer; clicked => { root.view-external(); } }
+                    fail-touch := TouchArea { mouse-cursor: pointer; clicked => { root.view-choose-app(); } }
                 }
             }
         }
@@ -4866,16 +4862,7 @@ export component AppWindow inherits Window {
             image-fit: contain;
         }
         if viewer == "decoding": Rectangle {
-            // The stand-in box, with the spinner and "Loading…" after 150 ms.
-            property <length> box-w: min(480px, open-w - 64px);
-            Rectangle {
-                x: (open-w - self.width) / 2;
-                y: (parent.height - 64px - 144px - self.height) / 2 + 64px;
-                width: box-w;
-                height: self.width * 2 / 3;
-                border-radius: 6px;
-                background: surface;
-            }
+            // The spinner and "Loading…" after 150 ms, straight on the canvas.
             VerticalLayout {
                 width: 120px;
                 height: 52px;
@@ -4904,7 +4891,7 @@ export component AppWindow inherits Window {
             Rectangle { height: 6px; }
             HorizontalLayout {
                 alignment: center;
-                Text { text: "It may be damaged, or use a HEIC variant Robin can't decode yet"; font-size: 11px; color: muted; horizontal-alignment: center; wrap: word-wrap; width: min(360px, open-w - 48px); }
+                Text { text: "It may be damaged or use an unsupported HEIC format."; font-size: 11px; color: muted; horizontal-alignment: center; wrap: word-wrap; width: min(440px, open-w - 48px); }
             }
             Rectangle { height: 16px; }
             HorizontalLayout {
