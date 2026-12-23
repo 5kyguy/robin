@@ -437,17 +437,17 @@ mod tests {
         Viewer::open(&names(ALL), &OsString::from(start)).unwrap()
     }
 
-    fn all(_: &OsString) -> bool {
+    fn all_exist(_: &OsString) -> bool {
         true
     }
 
     #[test]
     fn the_show_walks_stills_only_and_counts_them() {
         let mut v = viewer("a.jpg");
-        assert_eq!(v.start_show(&all), Step::Changed);
+        assert_eq!(v.start_show(&all_exist), Step::Changed);
         assert_eq!(v.show_counter(), "1 / 5", "the HEIC is counted");
         let mut seen = vec![v.current().clone()];
-        while v.tick(&all) == Tick::Next {
+        while v.tick(&all_exist) == Tick::Next {
             seen.push(v.current().clone());
         }
         assert_eq!(
@@ -456,7 +456,7 @@ mod tests {
         );
         assert!(v.show.is_none(), "loop off: stopped on the last still");
         assert!(v.show_ended);
-        assert_eq!(v.show_command("end-close", &all), Step::Changed);
+        assert_eq!(v.show_command("end-close", &all_exist), Step::Changed);
         assert!(!v.show_ended);
         assert_eq!(v.current(), "e.jpg");
     }
@@ -464,27 +464,31 @@ mod tests {
     #[test]
     fn starting_on_a_video_begins_at_the_next_still() {
         let mut v = viewer("clip.mp4");
-        assert_eq!(v.start_show(&all), Step::Moved);
+        assert_eq!(v.start_show(&all_exist), Step::Moved);
         assert_eq!(v.current(), "b.png");
         assert_eq!(v.show_counter(), "2 / 5");
         let none = Viewer::open(&names(&["x.mp4", "y.flac"]), &"x.mp4".into());
         let mut none = none.unwrap();
-        assert_eq!(none.start_show(&all), Step::Ignored);
+        assert_eq!(none.start_show(&all_exist), Step::Ignored);
         assert!(none.show.is_none());
     }
 
     #[test]
     fn space_pauses_and_resumes_with_a_fresh_clock_and_the_chip() {
         let mut v = viewer("a.jpg");
-        v.start_show(&all);
+        v.start_show(&all_exist);
         let e0 = v.show.as_ref().unwrap().epoch;
-        assert_eq!(v.show_key(" ", &all), Some(Step::Changed));
+        assert_eq!(v.show_key(" ", &all_exist), Some(Step::Changed));
         let s = v.show.clone().unwrap();
         assert!(s.paused && s.chip);
-        assert_eq!(v.tick(&all), Tick::Idle, "paused: the timer does nothing");
+        assert_eq!(
+            v.tick(&all_exist),
+            Tick::Idle,
+            "paused: the timer does nothing"
+        );
         assert_eq!(v.current(), "a.jpg");
         assert!(v.hide_chip());
-        v.show_key(" ", &all);
+        v.show_key(" ", &all_exist);
         let s = v.show.clone().unwrap();
         assert!(!s.paused && !s.chip && s.epoch > e0);
     }
@@ -492,23 +496,27 @@ mod tests {
     #[test]
     fn arrows_step_and_restart_the_clock_wrapping_only_with_loop() {
         let mut v = viewer("b.png");
-        v.start_show(&all);
+        v.start_show(&all_exist);
         let e0 = v.show.as_ref().unwrap().epoch;
-        assert_eq!(v.show_key(keys::RIGHT, &all), Some(Step::Moved));
+        assert_eq!(v.show_key(keys::RIGHT, &all_exist), Some(Step::Moved));
         assert_eq!(v.current(), "c.webp", "skips the audio file");
         assert!(v.show.as_ref().unwrap().epoch > e0);
-        v.show_key(keys::LEFT, &all);
-        v.show_key(keys::LEFT, &all);
+        v.show_key(keys::LEFT, &all_exist);
+        v.show_key(keys::LEFT, &all_exist);
         assert_eq!(v.current(), "a.jpg");
-        assert_eq!(v.show_key("h", &all), Some(Step::Changed), "first, no wrap");
-        assert_eq!(v.show_command("loop", &all), Step::Changed);
-        v.show_key("h", &all);
+        assert_eq!(
+            v.show_key("h", &all_exist),
+            Some(Step::Changed),
+            "first, no wrap"
+        );
+        assert_eq!(v.show_command("loop", &all_exist), Step::Changed);
+        v.show_key("h", &all_exist);
         assert_eq!(v.current(), "e.jpg", "loop on wraps backwards");
-        assert_eq!(v.tick(&all), Tick::Next);
+        assert_eq!(v.tick(&all_exist), Tick::Next);
         assert_eq!(v.current(), "a.jpg", "and the timer wraps forwards");
-        v.show_key(keys::END, &all);
+        v.show_key(keys::END, &all_exist);
         assert_eq!(v.current(), "e.jpg");
-        v.show_key(keys::HOME, &all);
+        v.show_key(keys::HOME, &all_exist);
         assert_eq!(v.current(), "a.jpg");
     }
 
@@ -516,14 +524,18 @@ mod tests {
     fn esc_first_stops_the_show_then_closes_the_viewer() {
         let mut v = viewer("a.jpg");
         v.info = true;
-        v.start_show(&all);
+        v.start_show(&all_exist);
         assert!(!v.info && !v.strip, "panels hide while it plays");
-        v.tick(&all);
-        assert_eq!(v.show_key(keys::ESCAPE, &all), Some(Step::Changed));
+        v.tick(&all_exist);
+        assert_eq!(v.show_key(keys::ESCAPE, &all_exist), Some(Step::Changed));
         assert!(v.show.is_none());
         assert_eq!(v.current(), "b.png", "stays on the current still");
         assert!(v.info && v.strip, "panels come back as they were");
-        assert_eq!(v.show_key(keys::ESCAPE, &all), None, "no show: not ours");
+        assert_eq!(
+            v.show_key(keys::ESCAPE, &all_exist),
+            None,
+            "no show: not ours"
+        );
         assert_eq!(
             v.key(keys::ESCAPE, (1.0, 1.0), (1.0, 1.0)),
             Step::Close,
@@ -534,13 +546,13 @@ mod tests {
     #[test]
     fn zoom_turn_info_and_filmstrip_pause_and_pass_the_key_on() {
         let mut v = viewer("a.jpg");
-        v.start_show(&all);
-        assert_eq!(v.show_key("+", &all), None);
+        v.start_show(&all_exist);
+        assert_eq!(v.show_key("+", &all_exist), None);
         assert!(v.show.as_ref().unwrap().paused);
         v.key("+", (4000.0, 2000.0), (1000.0, 1000.0));
         assert!(matches!(v.zoom, Zoom::Scale(_)));
-        v.show_key(" ", &all);
-        assert_eq!(v.show_key("i", &all), None);
+        v.show_key(" ", &all_exist);
+        assert_eq!(v.show_key("i", &all_exist), None);
         v.key("i", (1.0, 1.0), (1.0, 1.0));
         assert!(v.info && v.show.as_ref().unwrap().paused);
         v.stop_show();
@@ -551,7 +563,7 @@ mod tests {
     #[test]
     fn files_gone_mid_show_are_skipped() {
         let mut v = viewer("a.jpg");
-        v.start_show(&all);
+        v.start_show(&all_exist);
         let gone = |n: &OsString| n != "b.png" && n != "c.webp";
         assert_eq!(v.tick(&gone), Tick::Next);
         assert_eq!(v.current(), "d.heic");
@@ -566,40 +578,77 @@ mod tests {
     #[test]
     fn the_pill_sets_the_interval_and_restart_begins_at_the_first_still() {
         let mut v = viewer("c.webp");
-        v.start_show(&all);
+        v.start_show(&all_exist);
         assert_eq!(v.show.as_ref().unwrap().interval, DEFAULT_INTERVAL);
-        v.show_command("picker", &all);
+        v.show_command("picker", &all_exist);
         assert!(v.show.as_ref().unwrap().picker);
         assert!(
             !v.hide_controls(),
             "the pill stays while the popover is open"
         );
-        assert_eq!(v.show_command("10", &all), Step::Changed);
+        assert_eq!(v.show_command("10", &all_exist), Step::Changed);
         let s = v.show.clone().unwrap();
         assert_eq!((s.interval, s.picker), (10, false));
-        assert_eq!(v.show_command("7", &all), Step::Ignored, "not offered");
+        assert_eq!(
+            v.show_command("7", &all_exist),
+            Step::Ignored,
+            "not offered"
+        );
         assert!(v.hide_controls());
         assert!(v.show_controls());
         assert!(!v.show_controls(), "already up");
-        v.tick(&all);
+        v.tick(&all_exist);
         assert_eq!(v.current(), "d.heic");
-        v.tick(&all);
-        assert_eq!(v.tick(&all), Tick::Ended);
+        v.tick(&all_exist);
+        assert_eq!(v.tick(&all_exist), Tick::Ended);
         assert!(v.show_ended, "the end toast shows");
-        assert_eq!(v.show_command("restart", &all), Step::Moved);
+        assert_eq!(v.show_command("restart", &all_exist), Step::Moved);
         assert!(!v.show_ended, "and goes with the restart");
         assert_eq!(v.current(), "a.jpg");
         assert_eq!(v.show.as_ref().unwrap().interval, 10, "keeps its interval");
         assert_eq!(interval_label(10), "10s");
-        v.show_command("stop", &all);
+        v.show_command("stop", &all_exist);
         assert!(v.show.is_none());
+    }
+
+    #[test]
+    fn raw_photos_join_the_show_and_an_all_raw_failure_stops_it() {
+        let all = names(&["a.jpg", "clip.mp4", "b.dng", "c.CR2", "d.nef"]);
+        let mut v = Viewer::open(&all, &OsString::from("b.dng")).unwrap();
+        assert_eq!(v.start_show(&all_exist), Step::Changed);
+        assert_eq!(v.show_counter(), "2 / 4", "RAW stills are counted");
+        let mut seen = vec![v.current().clone()];
+        while v.tick(&all_exist) == Tick::Next {
+            seen.push(v.current().clone());
+        }
+        assert_eq!(
+            seen,
+            names(&["b.dng", "c.CR2", "d.nef"]),
+            "on to the end, loop off"
+        );
+
+        // A folder of RAW files that all fail to decode: the show stops
+        // on the error view with the chrome back.
+        let raws = names(&["a.arw", "b.raf", "c.rw2", "d.orf"]);
+        let mut v = Viewer::open(&raws, &OsString::from("a.arw")).unwrap();
+        v.start_show(&all_exist);
+        for name in ["a.arw", "b.raf", "c.rw2"] {
+            assert_eq!(v.current(), name);
+            assert!(!v.show_decoded(false), "{name}: stills left to try");
+            let next = v.show_next().unwrap();
+            v.go(next);
+        }
+        assert_eq!(v.current(), "d.orf");
+        assert!(v.show_decoded(false), "every RAW failed");
+        assert!(v.show.is_none(), "the show stopped");
+        assert!(!v.chrome_hidden, "chrome is back");
     }
 
     #[test]
     fn a_show_where_every_still_fails_stops_on_the_error_view() {
         let mut v = viewer("a.jpg");
         assert!(!v.show_decoded(false), "no show: nothing to stop");
-        v.start_show(&all);
+        v.start_show(&all_exist);
         // a.jpg, b.png, c.webp fail; d.heic and e.jpg still to try.
         for name in ["a.jpg", "b.png", "c.webp"] {
             assert_eq!(v.current(), name);
@@ -620,7 +669,7 @@ mod tests {
         assert!(v.show_failed.is_empty());
 
         // One slide played: a later run of failures doesn't claim none did.
-        v.start_show(&all);
+        v.start_show(&all_exist);
         assert_eq!(v.current(), "e.jpg");
         v.go(0);
         assert!(!v.show_decoded(true));

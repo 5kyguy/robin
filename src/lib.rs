@@ -26,6 +26,7 @@ pub mod photo;
 pub mod picture;
 pub mod player;
 pub mod prefs;
+pub mod raw;
 pub mod rename;
 pub mod render;
 pub mod safety;

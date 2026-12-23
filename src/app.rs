@@ -2455,7 +2455,7 @@ impl Controller {
                     badge: if e.is_dir {
                         SharedString::new()
                     } else {
-                        crate::heic::badge(Path::new(&e.name))
+                        crate::raw::still_badge(Path::new(&e.name))
                             .unwrap_or_default()
                             .into()
                     },
@@ -7902,11 +7902,12 @@ fn decode_failure(path: &Path, why: &crate::picture::Why) -> (String, String) {
     let title = match ext.as_str() {
         "heic" => "Can't preview this HEIC image",
         "heif" => "Can't preview this HEIF image",
+        _ if crate::raw::is_raw(path) => "Can't preview this RAW file",
         _ => "Couldn't open this photo",
     };
     let reason = match why {
         crate::picture::Why::TooLarge(..) => why.line(),
-        _ if matches!(ext.as_str(), "heic" | "heif") => {
+        _ if matches!(ext.as_str(), "heic" | "heif") || crate::raw::is_raw(path) => {
             format!(
                 "It may be damaged or use an unsupported {} format.",
                 ext.to_ascii_uppercase()
@@ -7922,17 +7923,17 @@ pub fn file_facts(
     len: u64,
     dims: Option<(u32, u32)>,
     modified: String,
+    preview: bool,
 ) -> Vec<(String, String)> {
     let ext = Path::new(name)
         .extension()
         .map(|e| e.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut facts = vec![
-        ("Size".into(), human(len)),
-        ("Type".into(), kind_name(&ext)),
-    ];
+    let kind = crate::raw::type_name(Path::new(name)).unwrap_or_else(|| kind_name(&ext));
+    let mut facts = vec![("Size".into(), human(len)), ("Type".into(), kind)];
     if let Some((w, h)) = dims {
-        facts.push(("Dimensions".into(), format!("{w} × {h}")));
+        let suffix = if preview { " (preview)" } else { "" };
+        facts.push(("Dimensions".into(), format!("{w} × {h}{suffix}")));
     }
     facts.push(("Modified".into(), modified));
     facts
@@ -8425,7 +8426,7 @@ fn sync_viewer_tail(ui: &AppWindow, s: &State, name: &str, dims: Option<(u32, u3
             current: i == v.index,
             video: crate::viewer::media(&p) == Some(crate::viewer::Media::Video),
             audio: crate::viewer::media(&p) == Some(crate::viewer::Media::Audio),
-            badge: crate::heic::badge(&p).unwrap_or_default().into(),
+            badge: crate::raw::still_badge(&p).unwrap_or_default().into(),
         });
     }
     // One batch of tiles at a time, so scrubbing can't pile them up. On a
@@ -8454,10 +8455,18 @@ fn sync_viewer_tail(ui: &AppWindow, s: &State, name: &str, dims: Option<(u32, u3
         };
         crate::model::format_modified(secs(e.mtime), now, off)
     });
-    let facts: Vec<crate::Fact> = file_facts(name, entry.map_or(0, |e| e.len), dims, modified)
-        .into_iter()
-        .map(|(key, value)| fact_row(&key, &value))
-        .collect();
+    let facts: Vec<crate::Fact> = file_facts(
+        name,
+        entry.map_or(0, |e| e.len),
+        dims,
+        modified,
+        pics.photo
+            .as_ref()
+            .is_some_and(|(p, photo)| *p == ctl.dir.join(name) && photo.preview),
+    )
+    .into_iter()
+    .map(|(key, value)| fact_row(&key, &value))
+    .collect();
     ui.set_view_facts(Rc::new(VecModel::from(facts)).into());
     ui.set_view_dir(tilde(ctl.crumb_dir(), ctl.env.home.as_deref()).into());
     // CAMERA and LOCATION, once this picture's EXIF has been read.
@@ -11609,7 +11618,7 @@ mod tests {
 
     #[test]
     fn the_info_panel_lists_the_file_facts() {
-        let f = file_facts("a.jpg", 4_600, Some((320, 180)), "15:30".into());
+        let f = file_facts("a.jpg", 4_600, Some((320, 180)), "15:30".into(), false);
         let f: Vec<(&str, &str)> = f.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(
             f,
@@ -11620,7 +11629,7 @@ mod tests {
                 ("Modified", "15:30")
             ]
         );
-        assert_eq!(file_facts("x.mp4", 0, None, String::new()).len(), 3);
+        assert_eq!(file_facts("x.mp4", 0, None, String::new(), false).len(), 3);
         let home = Path::new("/home/sky");
         assert_eq!(
             tilde(Path::new("/home/sky/Pictures"), Some(home)),
@@ -11654,6 +11663,133 @@ mod tests {
         assert_eq!(photo.orientation, 6, "EXIF is read from HEIC");
         let t = tile(&fx.join("libheif_grid.heic"), 100, None).unwrap();
         assert_eq!(t.dimensions(), (68, 100));
+    }
+
+    #[test]
+    fn raw_photos_open_in_the_viewer_with_raw_chips_and_preview_facts() {
+        let mut c = setup("viewer-raw");
+        let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata");
+        for name in [
+            "tatooine-dawn.dng",
+            "tatooine-dusk.DNG",
+            "shot.CR2",
+            "shot.nef",
+        ] {
+            fs::copy(fx.join("preview.dng"), c.dir.join(name)).unwrap();
+        }
+        c.reload().unwrap();
+        let rows = c.rows();
+        for name in [
+            "tatooine-dawn.dng",
+            "tatooine-dusk.DNG",
+            "shot.CR2",
+            "shot.nef",
+        ] {
+            let row = rows.iter().find(|r| r.name == name).expect(name);
+            assert_eq!(row.badge, "RAW", "{name}");
+        }
+        assert_eq!(
+            rows.iter().find(|r| r.name == "a.jpg").unwrap().badge,
+            "",
+            "JPEGs have no chip"
+        );
+        // A double-click opens the row as Return does: Robin's viewer.
+        select(&mut c, "tatooine-dawn.dng");
+        assert_eq!(c.key(keys::RETURN, false, false), Action::Redraw);
+        let v = c.viewer.as_ref().expect("the DNG opens in the viewer");
+        assert_eq!(v.current(), "tatooine-dawn.dng");
+        for name in ["tatooine-dusk.DNG", "shot.CR2", "shot.nef"] {
+            assert!(v.items.iter().any(|n| n == name), "{name} is browsable");
+        }
+        let (img, photo) = crate::picture::full(&c.dir.join("tatooine-dawn.dng")).unwrap();
+        assert!(photo.preview);
+        let f = file_facts(
+            "tatooine-dawn.dng",
+            8_658,
+            Some(img.dimensions()),
+            "15:30".into(),
+            photo.preview,
+        );
+        let f: Vec<(&str, &str)> = f.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(
+            f,
+            [
+                ("Size", "8.7 KB"),
+                ("Type", "RAW image (DNG)"),
+                ("Dimensions", "320 \u{d7} 240 (preview)"),
+                ("Modified", "15:30")
+            ]
+        );
+        assert!(f.iter().all(|(k, _)| *k != "Sensor"), "no Sensor row");
+        for (name, want) in [
+            ("a.cr2", "RAW image (CR2)"),
+            ("a.NEF", "RAW image (NEF)"),
+            ("a.cr3", "RAW image (CR3)"),
+            ("a.arw", "RAW image (ARW)"),
+            ("a.raf", "RAW image (RAF)"),
+            ("a.rw2", "RAW image (RW2)"),
+            ("a.orf", "RAW image (ORF)"),
+        ] {
+            let f = file_facts(name, 1, Some((10, 5)), String::new(), true);
+            assert_eq!(f[1].1, want);
+            assert_eq!(f[2].1, "10 \u{d7} 5 (preview)");
+        }
+        // A full-size rendering stored in the file isn't marked preview.
+        let f = file_facts("a.dng", 1, Some((10, 5)), String::new(), false);
+        assert_eq!(f[2].1, "10 \u{d7} 5");
+        let dir = c.dir.clone();
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_broken_raw_explains_itself_and_a_panicking_raw_decode_frees_its_slot() {
+        use crate::picture::{full, Why};
+        let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata");
+        let broken = fx.join("broken.dng");
+        assert_eq!(full(&broken).unwrap_err(), Why::Unreadable);
+        assert_eq!(
+            decode_failure(&broken, &Why::Unreadable),
+            (
+                "Can't preview this RAW file".to_string(),
+                "It may be damaged or use an unsupported DNG format.".to_string()
+            )
+        );
+        assert_eq!(
+            decode_failure(Path::new("/p/x.CR3"), &Why::Unreadable).1,
+            "It may be damaged or use an unsupported CR3 format."
+        );
+        assert_eq!(
+            decode_failure(Path::new("/p/x.orf"), &Why::TooLarge(20000, 15000)).1,
+            "Too large to preview (20000\u{d7}15000)"
+        );
+
+        use crate::picture::Decodes;
+        let quiet = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let panic_path = PathBuf::from("/pics/panic-decode.dng");
+        let mut d: Decodes<PathBuf> = Decodes::default();
+        let a = d.request(panic_path.clone()).unwrap();
+        let b = d.request(PathBuf::from("/pics/b.nef")).unwrap();
+        assert!(d.request(PathBuf::from("/pics/c.arw")).is_none());
+        match guard_decode(DecodeJob::Full {
+            gen: 1,
+            ticket: a.0,
+            path: panic_path.clone(),
+        }) {
+            DecodeDone::Full { ticket, pic, .. } => {
+                assert_eq!(ticket, a.0);
+                assert_eq!(pic.unwrap_err(), Why::Unreadable);
+            }
+            _ => panic!("a Full job lands as Full"),
+        }
+        let (_, next) = d.finish(a.0);
+        assert_eq!(
+            next.map(|n| n.1),
+            Some(PathBuf::from("/pics/c.arw")),
+            "slot freed"
+        );
+        let _ = b;
+        std::panic::set_hook(quiet);
     }
 
     #[test]

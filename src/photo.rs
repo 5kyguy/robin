@@ -29,6 +29,9 @@ pub struct Photo {
     /// CAMERA's rows, in order, only those with data.
     pub camera: Vec<(String, String)>,
     pub location: Option<Location>,
+    /// The picture shown is a RAW file's embedded preview, so the info
+    /// panel marks its Dimensions "(preview)".
+    pub preview: bool,
 }
 
 impl Default for Photo {
@@ -37,6 +40,7 @@ impl Default for Photo {
             orientation: 1,
             camera: Vec::new(),
             location: None,
+            preview: false,
         }
     }
 }
@@ -193,6 +197,7 @@ fn from_exif(exif: &exif::Exif) -> Photo {
         orientation,
         camera,
         location: location(exif),
+        preview: false,
     }
 }
 
