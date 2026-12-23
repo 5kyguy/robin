@@ -126,6 +126,11 @@ fn ifd_jpegs(dec: &dyn rawler::decoders::Decoder, src: &RawSource) -> Vec<image:
             ifd.get_entry(ExifTag::JPEGInterchangeFormat),
             ifd.get_entry(ExifTag::JPEGInterchangeFormatLength),
         ) {
+            // An empty tag has no value to read; skip it rather than lean
+            // on force_u64's fallback.
+            if off.count() == 0 || len.count() == 0 {
+                continue;
+            }
             if let Ok(buf) = src.subview(off.force_u64(0), len.force_u64(0)) {
                 if buf.starts_with(&[0xff, 0xd8]) && jpeg_size_ok(buf) {
                     if let Ok(img) =
@@ -361,6 +366,51 @@ mod tests {
         f.set_len(MAX_RAW_BYTES + 1).unwrap();
         assert_eq!(read_bytes(&p).unwrap_err(), Why::Unreadable);
         assert_eq!(full(&p).unwrap_err(), Why::Unreadable);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn raw_files_store_an_upright_cached_thumbnail() {
+        use crate::thumbs::{stamp, store_image_file, ThumbRequest, ThumbSize};
+        let dir = tmp("thumb-store");
+        let cache = dir.join("cache");
+        for (name, upright_dims, top_red) in [
+            ("preview.dng", (128, 96), false),
+            ("oriented.dng", (96, 128), true),
+        ] {
+            let source = dir.join(name);
+            std::fs::copy(fixture(name), &source).unwrap();
+            let mtime = std::fs::metadata(&source).unwrap().modified().unwrap();
+            let thumb = store_image_file(&ThumbRequest {
+                source: &source,
+                cache_home: &cache,
+                size: ThumbSize::Normal,
+                mtime,
+            })
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert!(stamp(&thumb.path).unwrap().upright, "{name} marked upright");
+            assert_eq!((thumb.width, thumb.height), upright_dims, "{name}");
+            assert_eq!(
+                crate::picture::cached_thumbnail(&source, &cache).as_deref(),
+                Some(thumb.path.as_path()),
+                "{name} is found in the cache"
+            );
+            let img = image::open(&thumb.path).unwrap().to_rgba8();
+            assert_eq!(img.dimensions(), upright_dims, "{name}");
+            if top_red {
+                // Orientation 6 turns the stored 320x240 preview upright.
+                assert!(reddish(*img.get_pixel(48, 16)), "{name}: red on top");
+                assert!(bluish(*img.get_pixel(48, 112)), "{name}: blue at bottom");
+            } else {
+                assert!(reddish(*img.get_pixel(16, 48)), "{name}: red on the left");
+                assert!(bluish(*img.get_pixel(112, 48)), "{name}: blue on the right");
+            }
+            let t = crate::picture::tile(&source, 256, Some(&cache)).unwrap();
+            assert_eq!(
+                t.dimensions(),
+                upright_dims,
+                "{name}: the tile uses the cache"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -213,7 +213,8 @@ impl Kind {
             "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "wmv" | "flv" | "mpg" | "mpeg"
             | "ts" => Kind::Video,
             "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif"
-            | "avif" | "svg" | "raw" | "cr2" | "nef" | "dng" | "xcf" | "psd" => Kind::Images,
+            | "avif" | "svg" | "raw" | "cr2" | "cr3" | "nef" | "arw" | "raf" | "rw2" | "orf"
+            | "dng" | "xcf" | "psd" => Kind::Images,
             "rs" | "c" | "h" | "cpp" | "hpp" | "py" | "js" | "tsx" | "jsx" | "go" | "java"
             | "kt" | "rb" | "sh" | "toml" | "json" | "yaml" | "yml" | "html" | "css" | "slint"
             | "lua" | "zig" | "swift" | "o" | "rlib" | "a" | "so" => Kind::Code,
@@ -517,6 +518,18 @@ pub fn disks(mounts: &dyn crate::mounts::MountSource) -> Vec<Disk> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn every_raw_extension_counts_as_an_image() {
+        for ext in crate::raw::EXTENSIONS {
+            for name in [
+                format!("IMG_0001.{ext}"),
+                format!("IMG_0001.{}", ext.to_ascii_uppercase()),
+            ] {
+                assert_eq!(Kind::of(name.as_ref()), Kind::Images, "{name}");
+            }
+        }
+    }
 
     #[test]
     fn bars_turn_at_85_and_95() {

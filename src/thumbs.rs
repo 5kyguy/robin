@@ -255,9 +255,10 @@ pub fn store_rgba_unmarked(
 
 pub fn store_image_file(req: &ThumbRequest<'_>) -> Result<Thumbnail> {
     // Stored upright, as the thumbnail spec expects of every writer. HEIC
-    // goes through the viewer's decoder, which knows the container's own
-    // rotation; store_rgba marks the thumbnail upright.
-    let rgba = if crate::heic::is_heic(req.source) {
+    // and RAW go through the viewer's decoder, which knows the container's
+    // own rotation (and finds a RAW's embedded preview); store_rgba marks
+    // the thumbnail upright.
+    let rgba = if crate::heic::is_heic(req.source) || crate::raw::is_raw(req.source) {
         crate::picture::full(req.source)
             .map(|(img, _)| img)
             .map_err(|why| Error::Message(format!("{}: {}", req.source.display(), why.line())))?

@@ -10130,7 +10130,7 @@ pub fn file_icon(is_dir: bool, ext: &str) -> (&'static str, i32) {
     }
     match ext.to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "svg" | "tif" | "tiff"
-        | "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" => ("󰈟", 0),
+        | "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "raf" | "rw2" | "orf" => ("󰈟", 0),
         "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" => ("󰕧", 1),
         "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" => ("󰎆", 1),
         "pdf" => ("󰈦", 2),
@@ -10153,7 +10153,7 @@ pub fn kind_name(ext: &str) -> String {
         "heif" => "HEIF image",
         "svg" => "SVG image",
         "tif" | "tiff" => "TIFF image",
-        "raw" | "cr2" | "nef" | "arw" | "dng" => "Raw image",
+        "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "raf" | "rw2" | "orf" => "Raw image",
         "mp4" | "m4v" => "MPEG-4 video",
         "mkv" => "Matroska video",
         "webm" => "WebM video",
@@ -12841,6 +12841,12 @@ mod tests {
         let glyphs = [pdf.0, zst.0, mp4.0, flac.0, jpg.0, other.0];
         for (i, g) in glyphs.iter().enumerate() {
             assert!(!glyphs[i + 1..].contains(g), "{g} reused");
+        }
+        for ext in crate::raw::EXTENSIONS {
+            for e in [ext.to_string(), ext.to_ascii_uppercase()] {
+                assert_eq!(file_icon(false, &e), jpg, "{e} gets the image glyph");
+                assert_eq!(kind_name(&e), "Raw image", "{e}");
+            }
         }
         let mut c = setup("icons");
         fs::write(c.dir.join("m.pdf"), b"%").unwrap();
