@@ -224,6 +224,9 @@ pub fn known(view: &str) -> bool {
             | "viewer-info-exif-partial"
             | "viewer-info-no-exif"
             | "viewer-info-exif-480"
+            | "viewer-heic"
+            | "viewer-decoding"
+            | "viewer-decode-error"
             | "shortcuts-viewer"
             | "theme-black-viewer"
             | "stats-overview"
@@ -584,6 +587,9 @@ fn apply_scene(ui: &AppWindow, view: &str) {
             "viewer-info-location-shown" => "info-location-shown",
             "viewer-info-exif-partial" => "info-exif-partial",
             "viewer-info-no-exif" => "info-no-exif",
+            "viewer-heic" => "heic",
+            "viewer-decoding" => "decoding",
+            "viewer-decode-error" => "decode-error",
             _ => "",
         }
         .into(),
@@ -634,7 +640,10 @@ fn mock_info(ui: &AppWindow, view: &str) {
     let s = |k: &str, v: &str| (k.to_string(), v.to_string());
     let png = view == "viewer-info-no-exif";
     let phone = view == "viewer-info-exif-partial";
-    let (name, dims, size) = if png {
+    let heic = view == "viewer-heic";
+    let (name, dims, size) = if heic {
+        ("cantina-band.heic", "1024 × 1024", "10.7 KB")
+    } else if png {
         ("speeder-frame.png", "1920 × 1080", "1.4 MB")
     } else if phone {
         ("PXL_20261102_091244.jpg", "4080 × 3072", "3.1 MB")
@@ -645,11 +654,36 @@ fn mock_info(ui: &AppWindow, view: &str) {
     ui.set_view_dir("~/Pictures/tatooine-trip".into());
     ui.set_view_facts(facts(vec![
         s("Size", size),
-        s("Type", if png { "PNG" } else { "JPEG" }),
+        s(
+            "Type",
+            if heic {
+                "HEIC image"
+            } else if png {
+                "PNG"
+            } else {
+                "JPEG"
+            },
+        ),
         s("Dimensions", dims),
         s("Modified", "2026-10-30 15:41"),
     ]));
-    let camera: Vec<(String, String)> = if png {
+    let camera: Vec<(String, String)> = if heic {
+        vec![
+            (
+                "Camera".into(),
+                camera_name(Some("Apple".into()), Some("iPhone 13 Pro".into())).unwrap_or_default(),
+            ),
+            (
+                "Exposure".into(),
+                exposure_line(Some(1.0 / 60.0), Some(1.5), Some(250)).unwrap_or_default(),
+            ),
+            (
+                "Focal".into(),
+                focal_line(Some(5.7), Some(26)).unwrap_or_default(),
+            ),
+            s("Taken", "2026-11-02 09:12"),
+        ]
+    } else if png {
         Vec::new()
     } else if phone {
         vec![
@@ -684,7 +718,7 @@ fn mock_info(ui: &AppWindow, view: &str) {
         ]
     };
     ui.set_view_camera(facts(camera));
-    let has_location = !png && !phone;
+    let has_location = !png && !phone && !heic;
     let shown = view == "viewer-info-location-shown";
     ui.set_view_has_location(has_location);
     ui.set_view_location_shown(shown);

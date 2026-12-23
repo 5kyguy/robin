@@ -65,6 +65,9 @@ pub fn scripted(view: &str) -> bool {
             | "view-info-location-shown"
             | "view-info-exif-partial"
             | "view-info-no-exif"
+            | "viewer-heic"
+            | "viewer-decoding"
+            | "viewer-decode-error"
             | "stats-real"
             | "stats-scanning"
             | "stats-scanning-first"
@@ -1275,7 +1278,7 @@ fn paint_in(
         "view-audio" => home.join("Music"),
         _ => home.join("Pictures"),
     };
-    if view.starts_with("view-") {
+    if view.starts_with("view-") || view.starts_with("viewer-") {
         // The fixture's stills are 1px placeholders; the viewer needs
         // real pictures to show.
         crate::thumbs::write_fixture_stills(&home.join("Pictures"))?;
@@ -1283,6 +1286,7 @@ fn paint_in(
             seed_strip_videos(home)?;
         }
         seed_media(view, home)?;
+        seed_heic(view, &home.join("Pictures"))?;
         seed_photos(&home.join("Pictures"))?;
         crate::fixture::freeze_times(root, FIXTURE_MTIME)?;
     }
@@ -1452,6 +1456,42 @@ fn paint_in(
         "search-nosearch" => type_keys(&ui, "/kotlin"),
         // Not contiguous anywhere: only the d and the j light up.
         "search-letters" => type_keys(&ui, "/dj"),
+        // HEIC scenes: a HEIC opened with its info panel, a decode held
+        // past 150 ms (spinner and "Loading…"), and a corrupt HEIC.
+        "viewer-heic" | "viewer-decoding" | "viewer-decode-error" => {
+            let name = match view {
+                "viewer-heic" => "cantina-band.heic",
+                "viewer-decoding" => "mos-eisley-sunset.heic",
+                _ => "broken-photo.heic",
+            };
+            select_row(&ui, name);
+            type_keys(&ui, "\n");
+            if view != "viewer-decoding" {
+                app::land_reads();
+            }
+            if view == "viewer-heic" {
+                type_keys(&ui, "i");
+                app::land_reads();
+                if ui.get_view_fail_title() != "" {
+                    return Err(crate::Error::Message(
+                        "viewer-heic: the HEIC didn't decode".into(),
+                    ));
+                }
+            }
+            if view == "viewer-decoding" {
+                // The render harness holds decodes; show the state the
+                // 150 ms timer would reach.
+                ui.set_view_spinner(true);
+            }
+            if view == "viewer-decode-error"
+                && ui.get_view_fail_title() != "Can't preview this HEIC image"
+            {
+                return Err(crate::Error::Message(format!(
+                    "viewer-decode-error: headline {:?}",
+                    ui.get_view_fail_title()
+                )));
+            }
+        }
         // Return on a photo opens it; the scene's keys then act in the viewer.
         // The decode is held: the stand-in box shows.
         "view-loading" => {
@@ -1988,6 +2028,28 @@ const CLIP_SECS: f64 = 270.0;
 /// libmpv installed a 04:30 speeder-run clip (YUV4MPEG2, one frame per
 /// 3s) in place of the fixture's stand-in bytes, plus for view-resume a
 /// saved position at 02:14. Without libmpv the viewer explains.
+/// HEIC scenes: a real HEIC (the 1024² gradient from heif-oxide's
+/// MIT/Apache-2.0 test data), a second one held while decoding, and a
+/// truncated one that can't decode.
+fn seed_heic(view: &str, pictures: &Path) -> Result<()> {
+    if !view.starts_with("viewer-") {
+        return Ok(());
+    }
+    let io = |p: &Path, e| crate::Error::io(p, e);
+    let gradient: &[u8] = include_bytes!("testdata/libheif_1024.heic");
+    let grid: &[u8] = include_bytes!("testdata/libheif_grid.heic");
+    std::fs::write(pictures.join("cantina-band.heic"), gradient)
+        .map_err(|e| io(&pictures.join("cantina-band.heic"), e))?;
+    std::fs::write(pictures.join("mos-eisley-sunset.heic"), grid)
+        .map_err(|e| io(&pictures.join("mos-eisley-sunset.heic"), e))?;
+    std::fs::write(
+        pictures.join("broken-photo.heic"),
+        &gradient[..gradient.len() / 3],
+    )
+    .map_err(|e| io(&pictures.join("broken-photo.heic"), e))?;
+    Ok(())
+}
+
 fn seed_media(view: &str, home: &Path) -> Result<()> {
     if !matches!(
         view,

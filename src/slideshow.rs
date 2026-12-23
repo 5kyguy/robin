@@ -421,12 +421,15 @@ mod tests {
     fn the_show_walks_stills_only_and_counts_them() {
         let mut v = viewer("a.jpg");
         assert_eq!(v.start_show(&all), Step::Changed);
-        assert_eq!(v.show_counter(), "1 / 4");
+        assert_eq!(v.show_counter(), "1 / 5", "the HEIC is counted");
         let mut seen = vec![v.current().clone()];
         while v.tick(&all) == Tick::Next {
             seen.push(v.current().clone());
         }
-        assert_eq!(seen, names(&["a.jpg", "b.png", "c.webp", "e.jpg"]));
+        assert_eq!(
+            seen,
+            names(&["a.jpg", "b.png", "c.webp", "d.heic", "e.jpg"])
+        );
         assert!(v.show.is_none(), "loop off: stopped on the last still");
         assert!(v.show_ended);
         assert_eq!(v.show_command("end-close", &all), Step::Changed);
@@ -439,7 +442,7 @@ mod tests {
         let mut v = viewer("clip.mp4");
         assert_eq!(v.start_show(&all), Step::Moved);
         assert_eq!(v.current(), "b.png");
-        assert_eq!(v.show_counter(), "2 / 4");
+        assert_eq!(v.show_counter(), "2 / 5");
         let none = Viewer::open(&names(&["x.mp4", "y.flac"]), &"x.mp4".into());
         let mut none = none.unwrap();
         assert_eq!(none.start_show(&all), Step::Ignored);
@@ -527,7 +530,7 @@ mod tests {
         v.start_show(&all);
         let gone = |n: &OsString| n != "b.png" && n != "c.webp";
         assert_eq!(v.tick(&gone), Tick::Next);
-        assert_eq!(v.current(), "e.jpg");
+        assert_eq!(v.current(), "d.heic");
         // A reread drops a file: the show keeps going on what is left.
         assert!(v.retain(|n| n != "a.jpg"));
         assert!(v.show.is_some());
@@ -554,6 +557,8 @@ mod tests {
         assert!(v.hide_controls());
         assert!(v.show_controls());
         assert!(!v.show_controls(), "already up");
+        v.tick(&all);
+        assert_eq!(v.current(), "d.heic");
         v.tick(&all);
         assert_eq!(v.tick(&all), Tick::Ended);
         assert!(v.show_ended, "the end toast shows");

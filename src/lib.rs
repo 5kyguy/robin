@@ -15,6 +15,7 @@ pub mod focus;
 pub mod foldersize;
 pub mod fsops;
 pub mod gvfs;
+pub mod heic;
 pub mod instance;
 pub mod menus;
 pub mod model;
