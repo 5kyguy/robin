@@ -3674,6 +3674,8 @@ struct State {
     prefs_saved: std::cell::Cell<crate::prefs::ViewPrefs>,
     /// Decoded viewer images and filmstrip thumbnails, by path.
     pics: RefCell<Pics>,
+    /// The browser grid's thumbnails from the thumbnail cache.
+    grid_thumbs: RefCell<crate::gridthumbs::GridThumbs>,
     /// The video or audio file playing in the viewer.
     play: RefCell<Option<Playback>>,
     /// Where partly played files were left, in Robin's cache.
@@ -3810,6 +3812,7 @@ thread_local! {
     static LAUNCHED: RefCell<Vec<Vec<OsString>>> = const { RefCell::new(Vec::new()) };
     static PENDING_STATS: RefCell<VecDeque<(u64, crate::stats::StatsJob)>> = const { RefCell::new(VecDeque::new()) };
     static PENDING_SIDE: RefCell<VecDeque<(u64, crate::sidebar::SideJob)>> = const { RefCell::new(VecDeque::new()) };
+    static PENDING_GRID: RefCell<VecDeque<crate::gridthumbs::GridJob>> = const { RefCell::new(VecDeque::new()) };
     /// When set, a Properties count is applied as still running, so a
     /// render can show the "Counting…" row.
     static FOLDER_SIZE_HOLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -3844,6 +3847,9 @@ pub fn land_reads() {
         } else if let Some((gen, job)) = PENDING_SIDE.with(|p| p.borrow_mut().pop_front()) {
             let data = job.perform();
             with_state(|ui, st| side_landed(&ui, st, gen, data));
+        } else if let Some(job) = PENDING_GRID.with(|p| p.borrow_mut().pop_front()) {
+            let done = crate::gridthumbs::guard(job);
+            with_state(|ui, st| grid_landed(&ui, st, done));
         } else {
             break;
         }
@@ -5961,6 +5967,7 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         prefs_saved: std::cell::Cell::new(saved.unwrap_or_else(crate::prefs::ViewPrefs::fresh)),
         prefs_path: launch.prefs,
         pics: RefCell::default(),
+        grid_thumbs: RefCell::default(),
         play: RefCell::default(),
         positions: RefCell::new(crate::player::Positions::load(
             crate::player::Positions::path(cache_dir.clone()),
@@ -6151,6 +6158,12 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
     let w = ui.as_weak();
     let st = state.clone();
     let (w_vc, st_vc) = (ui.as_weak(), state.clone());
+    let (w_gs, st_gs) = (ui.as_weak(), state.clone());
+    ui.on_grid_scrolled(move || {
+        let Some(ui) = w_gs.upgrade() else { return };
+        let Ok(s) = st_gs.try_borrow() else { return };
+        sync_grid_thumbs(&ui, &s);
+    });
     let (w_vg, st_vg) = (ui.as_weak(), state.clone());
     let (w_vk, st_vk) = (ui.as_weak(), state.clone());
     ui.on_view_close(move || {
@@ -8921,6 +8934,136 @@ fn schedule_row_fill(s: &State) {
     });
 }
 
+/// Run a grid thumbnail batch on a worker thread (or hold it for the
+/// render harness, which lands it with the other held work).
+fn start_grid_thumbs(job: crate::gridthumbs::GridJob) {
+    if SCRIPTED.with(|s| s.get()) {
+        PENDING_GRID.with(|p| p.borrow_mut().push_back(job));
+        return;
+    }
+    std::thread::spawn(move || {
+        let done = crate::gridthumbs::guard(job);
+        let _ = slint::invoke_from_event_loop(move || {
+            with_state(|ui, st| grid_landed(&ui, st, done));
+        });
+    });
+}
+
+/// The stamp the listing gives the file at path, if it is still listed
+/// in the open folder.
+fn listed_stamp(ctl: &Controller, path: &Path) -> Option<crate::gridthumbs::Stamp> {
+    if path.parent() != Some(ctl.dir.as_path()) {
+        return None;
+    }
+    let name = path.file_name()?;
+    ctl.listing
+        .entries()
+        .iter()
+        .find(|e| e.name == name)
+        .map(crate::gridthumbs::Stamp::of)
+}
+
+/// Put the decoded grid thumbnails on the grid's lines, and ask the
+/// worker for the ones missing near the view. Tiles stay on their
+/// placeholder icon until their thumbnail lands: no spinner.
+fn sync_grid_thumbs(ui: &AppWindow, s: &State) {
+    use crate::gridthumbs::{Stamp, Want};
+    let ctl = &s.ctl;
+    if !ctl.grid || ctl.viewer.is_some() {
+        return;
+    }
+    let mut thumbs = s.grid_thumbs.borrow_mut();
+    thumbs.show_dir(&ctl.dir);
+    let view = ctl.listing.view();
+    let columns = ctl.columns.get().max(1);
+    let lines = view.len().div_ceil(columns);
+    let line_h = ctl.tile() + 60.0;
+    let near = crate::gridthumbs::nearby_lines(
+        ui.get_grid_scroll(),
+        ui.get_grid_view_h(),
+        line_h,
+        lines,
+        columns,
+    );
+    // A phone's files would each come over USB: none are made there,
+    // as for the filmstrip.
+    let slow = ctl.limits().slow;
+    let first = near.start * columns;
+    let last = (near.end * columns).min(view.len());
+    let mut wants = Vec::new();
+    let mut shown: Vec<(usize, usize, slint::Image)> = Vec::new();
+    for (i, e) in view.iter().enumerate() {
+        if !crate::gridthumbs::thumbnailable(e) {
+            continue;
+        }
+        let path = ctl.dir.join(&e.name);
+        let stamp = Stamp::of(e);
+        if let Some(img) = thumbs.image(&path, stamp) {
+            thumbs.touch(&path);
+            shown.push((i / columns, i % columns, img));
+        } else if !slow && i >= first && i < last && thumbs.missing(&path, stamp) {
+            wants.push(Want { path, stamp });
+        }
+    }
+    if let Some(model) = s.grid_model.borrow().as_ref() {
+        use slint::Model;
+        let mut by_line: std::collections::HashMap<usize, Vec<(usize, slint::Image)>> =
+            std::collections::HashMap::new();
+        for (line, slot, img) in shown {
+            by_line.entry(line).or_default().push((slot, img));
+        }
+        for line_index in 0..model.row_count() {
+            let Some(mut line) = model.row_data(line_index) else {
+                continue;
+            };
+            let before = [
+                line.t0.clone(),
+                line.t1.clone(),
+                line.t2.clone(),
+                line.t3.clone(),
+                line.t4.clone(),
+                line.t5.clone(),
+            ];
+            let mut after: [slint::Image; 6] = Default::default();
+            if let Some(slots) = by_line.get(&line_index) {
+                for (slot, img) in slots {
+                    if *slot < 6 {
+                        after[*slot] = img.clone();
+                    }
+                }
+            }
+            if before == after {
+                continue;
+            }
+            [line.t0, line.t1, line.t2, line.t3, line.t4, line.t5] = after;
+            model.set_row_data(line_index, line);
+        }
+    }
+    if let Some((generation, wants)) = thumbs.start(wants) {
+        start_grid_thumbs(crate::gridthumbs::GridJob {
+            generation,
+            wants,
+            cache: ctl.env.cache_dir(),
+            size: crate::thumbs::ThumbSize::for_dpr(ui.window().scale_factor()),
+        });
+    }
+}
+
+/// A grid thumbnail batch came back: keep what is still current, draw
+/// it, and start the next batch for whatever is still missing nearby.
+fn grid_landed(ui: &AppWindow, st: &Shared, done: crate::gridthumbs::GridDone) {
+    let s = st.borrow();
+    let landed = {
+        let ctl = &s.ctl;
+        s.grid_thumbs
+            .borrow_mut()
+            .land(done, |path| listed_stamp(ctl, path))
+    };
+    if landed {
+        sync_grid_thumbs(ui, &s);
+    }
+}
+
 /// Build the next chunk of rows into `s.rows_fill` and push them to the
 /// window's models without clearing a list that is already on screen.
 /// True while rows are still being built (more chunks queued).
@@ -9320,6 +9463,9 @@ fn redraw(ui: &AppWindow, s: &State) {
     sync_drop_dest(s);
     remember_prefs(s);
     ui.set_grid(ctl.grid);
+    // Live thumbnails come from the thumbnail cache, never the bundled
+    // sample pictures the mock frames draw by file name.
+    ui.set_mock_thumbs(false);
     ui.set_compact(ctl.compact);
     ui.set_hidden_on(ctl.listing.show_hidden());
     ui.set_can_back(ctl.can_back());
@@ -9341,6 +9487,7 @@ fn redraw(ui: &AppWindow, s: &State) {
     // screen so scroll and selection don't reset and the pane never
     // flashes empty while a large folder streams in.
     let filling = fill_rows(ui, s, budget);
+    sync_grid_thumbs(ui, s);
     let (column, desc) = ctl.sort_header();
     ui.set_sort_column(column);
     ui.set_sort_desc(desc);

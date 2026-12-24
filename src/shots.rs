@@ -1465,6 +1465,12 @@ pub(crate) fn empty_line() -> GridLine {
         s5: false,
         h5: false,
         f5: false,
+        t0: slint::Image::default(),
+        t1: slint::Image::default(),
+        t2: slint::Image::default(),
+        t3: slint::Image::default(),
+        t4: slint::Image::default(),
+        t5: slint::Image::default(),
     }
 }
 

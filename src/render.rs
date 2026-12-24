@@ -1295,6 +1295,14 @@ fn paint_in(
         seed_photos(&home.join("Pictures"))?;
         crate::fixture::freeze_times(root, FIXTURE_MTIME)?;
     }
+    if matches!(
+        view,
+        "browser-heic-raw-badges" | "grid-view" | "grid-view-s" | "grid-view-l" | "grid-hidden"
+    ) {
+        // The fixture's stills are 1px placeholders, which no decoder
+        // reads; the grid's live thumbnails need real pictures to show.
+        seed_grid_stills(&home.join("Pictures"))?;
+    }
     if view == "browser-heic-raw-badges" {
         seed_heic(view, &home.join("Pictures"))?;
         seed_raw(view, &home.join("Pictures"))?;
@@ -1692,6 +1700,9 @@ fn paint_in(
         _ => {}
     }
     scroll_parked_stack(&ui, view);
+    // Grid thumbnails are made off the UI thread; land them so the frame
+    // shows the decoded tiles rather than their placeholders.
+    app::land_reads();
     snapshot(&ui, size, out)
 }
 
@@ -2097,6 +2108,23 @@ pub fn scroll_parked_stack(ui: &AppWindow, view: &str) {
 
 /// Length of the fixture's speeder-run clip, as in the mock frames.
 const CLIP_SECS: f64 = 270.0;
+
+/// Real pictures in place of the fixture's 1px placeholders, for the
+/// grid thumbnail scene: the two dune JPEGs, and a PNG portrait.
+fn seed_grid_stills(pictures: &Path) -> Result<()> {
+    let io = |p: &Path, e| crate::Error::io(p, e);
+    let stills = pictures.join(".stills");
+    crate::thumbs::write_fixture_stills(&stills)?;
+    for (from, to) in [
+        ("dune-sunset-0412.jpg", "dune-sunset-0412.jpg"),
+        ("dune-sunset-0413.jpg", "dune-sunset-0413.jpg"),
+        ("cantina-band.png", "r2-portrait-001.png"),
+    ] {
+        std::fs::copy(stills.join(from), pictures.join(to))
+            .map_err(|e| io(&pictures.join(to), e))?;
+    }
+    std::fs::remove_dir_all(&stills).map_err(|e| io(&stills, e))
+}
 
 /// RAW scenes: the synthetic DNG with its embedded preview, the same
 /// turned by EXIF Orientation 6, and a truncated one.
