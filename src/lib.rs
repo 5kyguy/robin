@@ -15,6 +15,7 @@ pub mod fixture;
 pub mod focus;
 pub mod foldersize;
 pub mod fsops;
+pub mod gridthumbs;
 pub mod gvfs;
 pub mod heic;
 pub mod instance;

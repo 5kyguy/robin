@@ -99,6 +99,9 @@ export struct GridLine {
     g3: string, n3: string, r3: int, b3: string, s3: bool, h3: bool, f3: bool,
     g4: string, n4: string, r4: int, b4: string, s4: bool, h4: bool, f4: bool,
     g5: string, n5: string, r5: int, b5: string, s5: bool, h5: bool, f5: bool,
+    // Live thumbnails from the thumbnail cache, one per slot; empty
+    // until the tile's thumbnail has been decoded off the UI thread.
+    t0: image, t1: image, t2: image, t3: image, t4: image, t5: image,
 }
 
 export struct ViewTile {
@@ -549,6 +552,10 @@ component Tile inherits Rectangle {
     in property <color> selected-bg;
     in property <color> hover-bg;
     in property <bool> faded;
+    // The live thumbnail from the cache; empty while there is none.
+    in property <image> thumb;
+    // Mock frames only: draw the bundled sample thumbnails by name.
+    in property <bool> samples: true;
     // kind (0 down, 1 move, 2 up), tiles across and lines down from the
     // pressed tile, past the drag threshold, ctrl, shift.
     callback pointer(int, int, int, bool, bool, bool);
@@ -567,7 +574,9 @@ component Tile inherits Rectangle {
     callback edit-accept();
     callback edit-cancel();
     callback edit-blur();
-    property <bool> still: name == "dune-sunset-0412.jpg" || name == "dune-sunset-0413.jpg" || name == "speeder-run.mp4" || name == "cantina-band.heic" || name == "droid-manual.pdf" || name == "lars homestead family portrait final.jpg";
+    property <bool> sample: samples && (name == "dune-sunset-0412.jpg" || name == "dune-sunset-0413.jpg" || name == "speeder-run.mp4" || name == "cantina-band.heic" || name == "droid-manual.pdf" || name == "lars homestead family portrait final.jpg");
+    property <bool> live: thumb.width > 0 && thumb.height > 0;
+    property <bool> still: sample || live;
     property <string> label: name == "dune-sunset-0412.jpg" ? "dune-sunset-\n0412.jpg" : name == "dune-sunset-0413.jpg" ? "dune-sunset-\n0413.jpg" : name == "speeder-run.mp4" ? "speeder-\nrun.mp4" : name == "cantina-band.heic" ? "cantina-\nband.heic" : name == "droid-manual.pdf" ? "droid-\nmanual.pdf" : name == "holo-backup.tar.zst" ? "holo-backup.\ntar.zst" : name == "binary-sunset.flac" ? "binary-\nsunset.flac" : name == "lars homestead family portrait final.jpg" ? "lars homestead\nfamily portrait final.jpg" : name;
     width: tile;
     height: tile + 44px;
@@ -598,12 +607,13 @@ component Tile inherits Rectangle {
             height: tile - 12px;
             border-radius: 4px;
             background: surface;
-            if name == "dune-sunset-0412.jpg": Thumb { box: parent.width - 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/thumbs/dune-sunset-0412.jpg"); }
-            if name == "dune-sunset-0413.jpg": Thumb { box: parent.width - 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/thumbs/dune-sunset-0413.jpg"); }
-            if name == "speeder-run.mp4": Thumb { box: parent.width - 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/thumbs/speeder-frame.png"); }
-            if name == "cantina-band.heic": Thumb { box: parent.width - 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/thumbs/cantina-band.png"); }
-            if name == "droid-manual.pdf": Thumb { box: parent.width - 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/thumbs/droid-manual.png"); }
-            if name == "lars homestead family portrait final.jpg": Thumb { box: parent.width - 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/thumbs/lars-homestead.jpg"); }
+            if live: Thumb { box: parent.width - 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: root.thumb; }
+            if !live && sample && name == "dune-sunset-0412.jpg": Thumb { box: parent.width - 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/thumbs/dune-sunset-0412.jpg"); }
+            if !live && sample && name == "dune-sunset-0413.jpg": Thumb { box: parent.width - 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/thumbs/dune-sunset-0413.jpg"); }
+            if !live && sample && name == "speeder-run.mp4": Thumb { box: parent.width - 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/thumbs/speeder-frame.png"); }
+            if !live && sample && name == "cantina-band.heic": Thumb { box: parent.width - 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/thumbs/cantina-band.png"); }
+            if !live && sample && name == "droid-manual.pdf": Thumb { box: parent.width - 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/thumbs/droid-manual.png"); }
+            if !live && sample && name == "lars homestead family portrait final.jpg": Thumb { box: parent.width - 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("../assets/thumbs/lars-homestead.jpg"); }
             if !still: Text {
                 text: glyph;
                 width: parent.width;
@@ -1485,6 +1495,12 @@ export component AppWindow inherits Window {
     in-out property <length> list-scroll: 0px;
     in-out property <length> grid-scroll: 0px;
     in property <[GridLine]> grid-rows;
+    // Mock frames draw the bundled sample thumbnails by file name; the
+    // live app turns this off and shows thumbnails from the cache.
+    in property <bool> mock-thumbs: true;
+    // The grid scrolled or changed height: thumbnails for the tiles now
+    // in view may be missing.
+    callback grid-scrolled();
     in property <string> toast-text: "";
     in property <[string]> toast-details;
     /// Whether the toast has details or a pinned line under its headline;
@@ -2427,7 +2443,8 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     viewport-y <=> root.grid-scroll;
                     init => { root.grid-view-h = self.visible-height; root.pane-x = self.absolute-position.x; root.pane-y = self.absolute-position.y; }
-                    changed visible-height => { root.grid-view-h = self.visible-height; root.pane-x = self.absolute-position.x; root.pane-y = self.absolute-position.y; }
+                    changed visible-height => { root.grid-view-h = self.visible-height; root.pane-x = self.absolute-position.x; root.pane-y = self.absolute-position.y; root.grid-scrolled(); }
+                    changed viewport-y => { root.grid-scrolled(); }
                     changed width => { root.pane-x = self.absolute-position.x; root.pane-y = self.absolute-position.y; }
                     changed absolute-position => { root.pane-x = self.absolute-position.x; root.pane-y = self.absolute-position.y; }
                     for line in grid-rows: HorizontalLayout {
@@ -2440,7 +2457,7 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         height: tile + 60px;
                         if line.n > 0: Tile {
-                            glyph: line.g0; name: line.n0; role: line.r0; badge: line.b0; picked: line.s0; hot: line.h0; faded: line.f0;
+                            glyph: line.g0; name: line.n0; thumb: line.t0; samples: root.mock-thumbs; role: line.r0; badge: line.b0; picked: line.s0; hot: line.h0; faded: line.f0;
                             pointer(kind, dx, dy, far, ctrl, shift) => { root.tile-pointer(line.first, 0, kind, dx, dy, far, ctrl, shift); }
                             open => { root.row-open(line.first + 0); }
                             menu(x, y) => { root.row-menu(line.first + 0, x, y); }
@@ -2458,7 +2475,7 @@ export component AppWindow inherits Window {
                             tile: root.tile; ink: root.text; accent: root.accent; danger: root.danger; warning: root.warning; muted: root.muted; surface: root.surface; selected-bg: root.selected; hover-bg: root.hover;
                         }
                         if line.n > 1: Tile {
-                            glyph: line.g1; name: line.n1; role: line.r1; badge: line.b1; picked: line.s1; hot: line.h1; faded: line.f1;
+                            glyph: line.g1; name: line.n1; thumb: line.t1; samples: root.mock-thumbs; role: line.r1; badge: line.b1; picked: line.s1; hot: line.h1; faded: line.f1;
                             pointer(kind, dx, dy, far, ctrl, shift) => { root.tile-pointer(line.first, 1, kind, dx, dy, far, ctrl, shift); }
                             open => { root.row-open(line.first + 1); }
                             menu(x, y) => { root.row-menu(line.first + 1, x, y); }
@@ -2476,7 +2493,7 @@ export component AppWindow inherits Window {
                             tile: root.tile; ink: root.text; accent: root.accent; danger: root.danger; warning: root.warning; muted: root.muted; surface: root.surface; selected-bg: root.selected; hover-bg: root.hover;
                         }
                         if line.n > 2: Tile {
-                            glyph: line.g2; name: line.n2; role: line.r2; badge: line.b2; picked: line.s2; hot: line.h2; faded: line.f2;
+                            glyph: line.g2; name: line.n2; thumb: line.t2; samples: root.mock-thumbs; role: line.r2; badge: line.b2; picked: line.s2; hot: line.h2; faded: line.f2;
                             pointer(kind, dx, dy, far, ctrl, shift) => { root.tile-pointer(line.first, 2, kind, dx, dy, far, ctrl, shift); }
                             open => { root.row-open(line.first + 2); }
                             menu(x, y) => { root.row-menu(line.first + 2, x, y); }
@@ -2494,7 +2511,7 @@ export component AppWindow inherits Window {
                             tile: root.tile; ink: root.text; accent: root.accent; danger: root.danger; warning: root.warning; muted: root.muted; surface: root.surface; selected-bg: root.selected; hover-bg: root.hover;
                         }
                         if line.n > 3: Tile {
-                            glyph: line.g3; name: line.n3; role: line.r3; badge: line.b3; picked: line.s3; hot: line.h3; faded: line.f3;
+                            glyph: line.g3; name: line.n3; thumb: line.t3; samples: root.mock-thumbs; role: line.r3; badge: line.b3; picked: line.s3; hot: line.h3; faded: line.f3;
                             pointer(kind, dx, dy, far, ctrl, shift) => { root.tile-pointer(line.first, 3, kind, dx, dy, far, ctrl, shift); }
                             open => { root.row-open(line.first + 3); }
                             menu(x, y) => { root.row-menu(line.first + 3, x, y); }
@@ -2512,7 +2529,7 @@ export component AppWindow inherits Window {
                             tile: root.tile; ink: root.text; accent: root.accent; danger: root.danger; warning: root.warning; muted: root.muted; surface: root.surface; selected-bg: root.selected; hover-bg: root.hover;
                         }
                         if line.n > 4: Tile {
-                            glyph: line.g4; name: line.n4; role: line.r4; badge: line.b4; picked: line.s4; hot: line.h4; faded: line.f4;
+                            glyph: line.g4; name: line.n4; thumb: line.t4; samples: root.mock-thumbs; role: line.r4; badge: line.b4; picked: line.s4; hot: line.h4; faded: line.f4;
                             pointer(kind, dx, dy, far, ctrl, shift) => { root.tile-pointer(line.first, 4, kind, dx, dy, far, ctrl, shift); }
                             open => { root.row-open(line.first + 4); }
                             menu(x, y) => { root.row-menu(line.first + 4, x, y); }
@@ -2530,7 +2547,7 @@ export component AppWindow inherits Window {
                             tile: root.tile; ink: root.text; accent: root.accent; danger: root.danger; warning: root.warning; muted: root.muted; surface: root.surface; selected-bg: root.selected; hover-bg: root.hover;
                         }
                         if line.n > 5: Tile {
-                            glyph: line.g5; name: line.n5; role: line.r5; badge: line.b5; picked: line.s5; hot: line.h5; faded: line.f5;
+                            glyph: line.g5; name: line.n5; thumb: line.t5; samples: root.mock-thumbs; role: line.r5; badge: line.b5; picked: line.s5; hot: line.h5; faded: line.f5;
                             pointer(kind, dx, dy, far, ctrl, shift) => { root.tile-pointer(line.first, 5, kind, dx, dy, far, ctrl, shift); }
                             open => { root.row-open(line.first + 5); }
                             menu(x, y) => { root.row-menu(line.first + 5, x, y); }
