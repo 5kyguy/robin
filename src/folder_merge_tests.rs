@@ -1696,3 +1696,296 @@ fn a_single_cancelled_move_merge_keeps_its_wording() {
     assert!(r.out.report.finished_merges.is_empty());
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_copy_cancelled_in_a_later_folder_takes_back_the_earlier_folders_too() {
+    let root = scratch("copy-cancel-multi");
+    put(
+        &root.join("src"),
+        &[
+            ("alpha/a1", "1"),
+            ("alpha/sub/a2", "2"),
+            ("alpha/empty/", ""),
+            ("notes.txt", "n"),
+            ("beta/b1", "1"),
+            ("beta/b2", "new"),
+        ],
+    );
+    fs::create_dir_all(root.join("dest")).unwrap();
+    put(&root.join("dest"), &[("beta/b2", "old"), ("keep.txt", "k")]);
+    let before = tree(&root.join("dest"));
+    let r = run(
+        JobKind::Copy,
+        &root,
+        &["alpha", "notes.txt", "beta"],
+        |p| match p.kind {
+            ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+            _ => Err(Error::Cancelled),
+        },
+    );
+    assert!(r.out.cancelled);
+    // The new folder alpha, its subfolders and notes.txt are gone again;
+    // beta keeps only what was there before.
+    assert_eq!(tree(&root.join("dest")), before);
+    assert!(root.join("src/alpha/sub/a2").exists() && root.join("src/notes.txt").exists());
+    let t = r.out.toast(JobKind::Copy);
+    assert_eq!(t.text, "Copied 0 items, then cancelled");
+    assert_eq!(t.tone, "warning");
+    assert!(t.details.is_empty(), "{:?}", t.details);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_cancelled_multi_folder_copy_keeps_replaced_files_and_rolls_back_added_ones() {
+    let root = scratch("copy-cancel-replace");
+    put(
+        &root.join("src"),
+        &[
+            ("alpha/a1", "1"),
+            ("alpha/a2", "new"),
+            ("gamma/g1", "g"),
+            ("beta/b1", "1"),
+            ("beta/b2", "new"),
+        ],
+    );
+    fs::create_dir_all(root.join("dest")).unwrap();
+    put(
+        &root.join("dest"),
+        &[("alpha/a2", "old"), ("beta/b2", "old")],
+    );
+    let r = run(
+        JobKind::Copy,
+        &root,
+        &["alpha", "gamma", "beta"],
+        |p| match p.kind {
+            ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+            _ if p.name == "a2" => pick(Conflict::Replace, false),
+            _ => Err(Error::Cancelled),
+        },
+    );
+    assert!(r.out.cancelled);
+    // a1 was added by the earlier merge and goes; a2 was replaced, so it
+    // keeps the new contents; the new folder gamma goes.
+    assert_eq!(
+        tree(&root.join("dest")),
+        want(&[
+            ("alpha/", ""),
+            ("alpha/a2", "new"),
+            ("beta/", ""),
+            ("beta/b2", "old"),
+        ])
+    );
+    let t = r.out.toast(JobKind::Copy);
+    assert_eq!(t.text, "Copied 0 items, then cancelled");
+    assert!(!t.text.starts_with("Merged"), "{}", t.text);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_copy_cancelled_between_items_keeps_what_finished() {
+    let root = scratch("copy-cancel-between");
+    put(
+        &root.join("src"),
+        &[("alpha/a1", "1"), ("notes.txt", "n"), ("beta/b1", "1")],
+    );
+    fs::create_dir_all(root.join("dest")).unwrap();
+    let job = Job::new(
+        JobKind::Copy,
+        &root.join("src"),
+        vec!["alpha".into(), "notes.txt".into(), "beta".into()],
+        &root.join("dest"),
+    );
+    let cancel = Cancel::new();
+    let out = ops::run_asking(
+        &job,
+        &Env::for_home(&root),
+        &cancel,
+        &mut |p| {
+            if p.done == 1 {
+                cancel.cancel();
+            }
+        },
+        &mut |_| pick(Conflict::Replace, false),
+    );
+    assert!(out.cancelled);
+    assert_eq!(
+        tree(&root.join("dest")),
+        want(&[("alpha/", ""), ("alpha/a1", "1"), ("notes.txt", "n")])
+    );
+    assert_eq!(
+        out.toast(JobKind::Copy).text,
+        "Copied 2 items, then cancelled"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_single_folder_copy_cancel_still_takes_back_what_it_added() {
+    let (root, r) = cancelled_after_four("copy-cancel-single", JobKind::Copy, false);
+    assert_eq!(
+        tree(&root.join("dest")),
+        want(&[
+            ("photos/", ""),
+            ("photos/c", "new c"),
+            ("photos/keep", "K"),
+            ("photos/sub/", ""),
+            ("photos/sub/x", "old"),
+        ])
+    );
+    assert_eq!(
+        r.out.toast(JobKind::Copy).text,
+        "Copied 0 items, then cancelled"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_cancelled_move_counts_plain_items_moved_before_the_merge() {
+    let (root, r) = move_and_cancel_at(
+        "multi-cancel-plain",
+        &[
+            ("notes.txt", "n"),
+            ("fresh/f1", "f"),
+            ("beta/b1", "1"),
+            ("beta/b2", "new"),
+            ("beta/b3", "3"),
+        ],
+        &[("beta/b2", "old")],
+        &["notes.txt", "fresh", "beta"],
+        "b2",
+    );
+    let t = r.out.toast(JobKind::Move);
+    assert_eq!(
+        t.text,
+        "Moved 2 items, merged beta: 1 added, then cancelled"
+    );
+    assert_eq!(t.tone, "info");
+    assert_eq!(
+        t.details,
+        [
+            "notes.txt — moved",
+            "fresh — moved",
+            "beta/b1 — moved",
+            "beta/b2 — not moved",
+            "beta/b3 — not moved",
+        ]
+    );
+    let dest = tree(&root.join("dest"));
+    assert_eq!(dest["notes.txt"], "n");
+    assert_eq!(dest["fresh/f1"], "f");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn plain_items_moved_between_merges_are_listed_in_job_order() {
+    let root = scratch("multi-cancel-plain-order");
+    put(
+        &root.join("src"),
+        &[
+            ("alpha/a1", "1"),
+            ("dup.txt", "d"),
+            ("skipme.txt", "s"),
+            ("fresh/f1", "f"),
+            ("beta/b1", "1"),
+            ("beta/b2", "new"),
+        ],
+    );
+    fs::create_dir_all(root.join("dest")).unwrap();
+    put(
+        &root.join("dest"),
+        &[
+            ("alpha/o", "o"),
+            ("dup.txt", "old"),
+            ("skipme.txt", "old"),
+            ("beta/b2", "old"),
+        ],
+    );
+    let r = run(
+        JobKind::Move,
+        &root,
+        &["alpha", "dup.txt", "skipme.txt", "fresh", "beta"],
+        |p| match p.kind {
+            ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+            _ if p.name == "dup.txt" => pick(Conflict::Rename, false),
+            _ if p.name == "skipme.txt" => pick(Conflict::Skip, false),
+            _ if p.name == "b2" => Err(Error::Cancelled),
+            _ => pick(Conflict::Replace, false),
+        },
+    );
+    assert!(r.out.cancelled);
+    let t = r.out.toast(JobKind::Move);
+    // dup.txt and fresh moved; the skipped file did not.
+    assert_eq!(
+        t.text,
+        "Moved 2 items, merged 2 folders: 2 added, then cancelled"
+    );
+    assert_eq!(
+        t.details,
+        [
+            "alpha/a1 — moved",
+            "dup (2).txt — moved",
+            "fresh — moved",
+            "beta/b1 — moved",
+            "beta/b2 — not moved",
+        ]
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_plain_item_moved_before_a_merge_cancelled_with_nothing_moved_counts() {
+    let root = scratch("multi-cancel-plain-none");
+    put(&root.join("src"), &[("notes.txt", "n"), ("beta/b0", "new")]);
+    fs::create_dir_all(root.join("dest")).unwrap();
+    put(&root.join("dest"), &[("beta/b0", "old")]);
+    let r = run(JobKind::Move, &root, &["notes.txt", "beta"], |p| {
+        match p.kind {
+            ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+            _ => Err(Error::Cancelled),
+        }
+    });
+    let t = r.out.toast(JobKind::Move);
+    assert_eq!(t.text, "Moved 1 item, cancelled merging beta");
+    assert_eq!(t.details, ["notes.txt — moved"]);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn cross_device_and_phone_move_cancels_keep_earlier_items_moved() {
+    for (label, dest_media) in [("xdev-multi", false), ("phone-multi", true)] {
+        let root = scratch(label);
+        put(
+            &root.join("src"),
+            &[
+                ("alpha/a1", "1"),
+                ("notes.txt", "n"),
+                ("beta/b1", "1"),
+                ("beta/b2", "new"),
+            ],
+        );
+        fs::create_dir_all(root.join("dest")).unwrap();
+        put(&root.join("dest"), &[("beta/b2", "old")]);
+        let mut job = Job::new(
+            JobKind::Move,
+            &root.join("src"),
+            vec!["alpha".into(), "notes.txt".into(), "beta".into()],
+            &root.join("dest"),
+        );
+        job.src_media = !dest_media;
+        job.dest_media = dest_media;
+        let r = run_job(&job, &root, &mut |p| match p.kind {
+            ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+            _ => Err(Error::Cancelled),
+        });
+        assert!(r.out.cancelled, "{label}");
+        // Earlier items were moved, and their sources are gone: they stay.
+        let dest = tree(&root.join("dest"));
+        assert_eq!(dest["alpha/a1"], "1", "{label}");
+        assert_eq!(dest["notes.txt"], "n", "{label}");
+        assert!(!root.join("src/alpha").exists() && !root.join("src/notes.txt").exists());
+        let t = r.out.toast(JobKind::Move);
+        assert_eq!(t.text, "Moved 2 items, then cancelled", "{label}");
+        assert!(r.out.report.cancelled_merge.is_none(), "{label}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
