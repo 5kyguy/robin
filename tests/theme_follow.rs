@@ -3,7 +3,7 @@
 //! loop per process, so this is its own test binary, like `real_render`
 //! spawns one process per scene.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
 
@@ -45,24 +45,26 @@ fn a_theme_document_swap_recolors_the_open_window() {
             std::fs::write(&doc, GREEN).unwrap();
         },
     );
-    // Two seconds in, the watch has fired, the poll has run and the
-    // 120ms crossfade is long done.
+    // Poll until the watch fires, the poll runs, and the 120ms crossfade
+    // finishes (bounded so loaded CI runners don't flake on a fixed 2s shot).
+    let green = robin::theme::Rgba::rgb(0x06, 0x14, 0x0e).to_slint();
     let check = slint::Timer::default();
     let got = std::rc::Rc::new(std::cell::Cell::new(None));
     let seen = got.clone();
     let weak = ui.as_weak();
+    let start = Instant::now();
     check.start(
-        slint::TimerMode::SingleShot,
-        Duration::from_millis(2000),
+        slint::TimerMode::Repeated,
+        Duration::from_millis(100),
         move || {
-            if let Some(ui) = weak.upgrade() {
-                seen.set(Some(ui.get_bg()));
+            let color = weak.upgrade().map(|ui| ui.get_bg());
+            seen.set(color);
+            if color == Some(green) || start.elapsed() >= Duration::from_secs(6) {
+                let _ = slint::quit_event_loop();
             }
-            let _ = slint::quit_event_loop();
         },
     );
     slint::run_event_loop().unwrap();
-    let green = robin::theme::Rgba::rgb(0x06, 0x14, 0x0e).to_slint();
     assert_eq!(
         got.get(),
         Some(green),
