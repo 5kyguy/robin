@@ -25,16 +25,6 @@ Designr's mockups are committed at `docs/mockups/{01-list,02-grid,03-viewer,04-s
 | Delegation | in review |
 | Single instance and `--select` | in review |
 | Packaging | in review |
-| Thumbnails | not started |
-| Fsops | not started |
-| Viewer | not started |
-| Statistics | not started |
-| Mounts (UDisks2) | not started |
-| Delegation | not started |
-| Single instance and `--select` | not started |
-| Packaging | not started |
-
-UI screens have not been built yet.
 
 ## Spikes
 

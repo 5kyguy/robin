@@ -5956,10 +5956,13 @@ pub fn run_with(launch: Launch) -> Result<i32> {
     // winit backend bakes the id into the window at creation: taskbars,
     // window rules, and the desktop entry's StartupWMClass match on it.
     // The render harnesses select their backend first and set it there.
+    // Without a runtime directory there is no socket: this window is
+    // on its own, and nothing is forwarded.
     let sock = crate::instance::runtime_socket();
-    let lock = match crate::instance::Lock::acquire(&sock) {
-        Ok(lock) => lock,
-        Err(_) => {
+    let lock = match sock.as_deref().map(crate::instance::Lock::acquire) {
+        None => None,
+        Some(Ok(lock)) => Some(lock),
+        Some(Err(_)) => {
             let request = match &launch.pending {
                 Some(Pending::Select(name)) => {
                     crate::instance::Request::Select(launch.dir.join(name))
@@ -5976,7 +5979,7 @@ pub fn run_with(launch: Launch) -> Result<i32> {
     let _ = slint::BackendSelector::new().select();
     slint::set_xdg_app_id("dev.skyguy.robin").map_err(|e| Error::Message(e.to_string()))?;
     let ui = build(launch)?;
-    with_state(|_, st| st.borrow_mut().lock = Some(lock));
+    with_state(|_, st| st.borrow_mut().lock = lock);
     ui.show().map_err(|e| Error::Message(e.to_string()))?;
     slint::run_event_loop().map_err(|e| Error::Message(e.to_string()))?;
     // Remember where a playing file was left.

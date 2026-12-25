@@ -162,7 +162,7 @@ pub fn file_menu_for(ctx: &FileCtx, compact: bool) -> Vec<(MenuItem, Option<File
             hand_off.clone(),
         ));
         lines.push((
-            item("󰏫", "Annotate", ""),
+            item("󱇣", "Annotate", ""),
             Some(FileAct::Annotate),
             hand_off.clone(),
         ));

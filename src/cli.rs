@@ -88,7 +88,9 @@ fn open_window(arg: Option<&std::path::Path>, select: bool) -> Result<i32> {
     if !have_display() {
         return Err(Error::Message("no display".into()));
     }
-    let (dir, pending) = crate::app::start_at(arg, select);
+    // The running window has its own working directory.
+    let arg = arg.map(crate::instance::absolute);
+    let (dir, pending) = crate::app::start_at(arg.as_deref(), select);
     let request = match (&pending, arg) {
         (Some(crate::app::Pending::Select(name)), _) => {
             crate::instance::Request::Select(dir.join(name))

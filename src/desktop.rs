@@ -41,17 +41,18 @@ pub fn reduce_motion() -> bool {
 
 /// `$XDG_RUNTIME_DIR/robin.cwd`, the folder Super+Enter opens a terminal in
 /// while Robin is focused.
-pub fn cwd_path() -> PathBuf {
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("robin.cwd")
+/// None without a runtime directory: nothing is published to a shared
+/// `/tmp`.
+pub fn cwd_path() -> Option<PathBuf> {
+    crate::instance::runtime_dir().map(|base| base.join("robin.cwd"))
 }
 
 /// Publish the open folder for `r2-d2-cmd-terminal-cwd`. A failed write
 /// is ignored: the chord falls back to `$HOME`.
 pub fn publish_cwd(dir: &Path) {
-    let path = cwd_path();
+    let Some(path) = cwd_path() else {
+        return;
+    };
     let tmp = path.with_extension("cwd.tmp");
     if fs::write(&tmp, dir.as_os_str().as_encoded_bytes()).is_ok() {
         let _ = fs::rename(&tmp, &path);
