@@ -2899,8 +2899,15 @@ pub fn undo_copy_job(dest: &DirFd, leftovers: &mut Vec<String>) {
         } else {
             AtFlags::empty()
         };
-        if let Err(e) = unlink_landed(at, &c, flags) {
-            leftovers.push(leftover(&entry.at.join(&entry.name), e));
+        // Recheck right before removing; an rmdir only ever takes an
+        // empty folder.
+        match rustix::fs::statat(at.as_fd(), c.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) if ident(&st) == entry.id => {
+                if let Err(e) = unlink_landed(at, &c, flags) {
+                    leftovers.push(leftover(&entry.at.join(&entry.name), e));
+                }
+            }
+            _ => {}
         }
     }
     LANDED.with(|l| l.borrow_mut().clear());

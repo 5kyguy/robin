@@ -1023,6 +1023,10 @@ pub fn run_asking(
                 if let (Some(_), Some(dest)) = (&copy_job, &dest) {
                     fsops::undo_copy_job(dest, &mut out.report.leftovers);
                     out.done = 0;
+                    // Nothing the job did is left to report: a special
+                    // file skipped inside a rolled-back folder was never
+                    // copied, and the folder it was headed for is gone.
+                    out.report.skipped.clear();
                 }
                 break;
             }

@@ -1989,3 +1989,136 @@ fn cross_device_and_phone_move_cancels_keep_earlier_items_moved() {
         fs::remove_dir_all(&root).unwrap();
     }
 }
+
+#[test]
+fn copy_rollback_leaves_a_landed_file_whose_inode_was_swapped() {
+    let root = scratch("copy-rollback-swap-file");
+    put(
+        &root.join("src"),
+        &[("alpha/a1", "1"), ("beta/b1", "1"), ("beta/b2", "new")],
+    );
+    fs::create_dir_all(root.join("dest")).unwrap();
+    put(&root.join("dest"), &[("beta/b2", "old")]);
+    let dest = root.join("dest");
+    let r = run(JobKind::Copy, &root, &["alpha", "beta"], |p| match p.kind {
+        ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+        _ => {
+            // Another program puts its own file under the landed name.
+            // Written aside and renamed over, so the new file cannot
+            // reuse the landed file's freed inode.
+            fs::write(dest.join("alpha/other"), "someone else").unwrap();
+            fs::rename(dest.join("alpha/other"), dest.join("alpha/a1")).unwrap();
+            Err(Error::Cancelled)
+        }
+    });
+    assert!(r.out.cancelled);
+    let after = tree(&dest);
+    assert_eq!(after["alpha/a1"], "someone else");
+    assert!(!after.contains_key("beta/b1"), "{after:?}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn copy_rollback_leaves_a_parent_folder_whose_inode_was_swapped() {
+    let root = scratch("copy-rollback-swap-parent");
+    put(
+        &root.join("src"),
+        &[
+            ("alpha/a1", "1"),
+            ("notes.txt", "n"),
+            ("beta/b1", "1"),
+            ("beta/b2", "new"),
+        ],
+    );
+    fs::create_dir_all(root.join("dest")).unwrap();
+    put(&root.join("dest"), &[("beta/b2", "old")]);
+    let dest = root.join("dest");
+    let r = run(JobKind::Copy, &root, &["alpha", "notes.txt", "beta"], |p| {
+        match p.kind {
+            ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+            _ => {
+                // Another program moves the copied folder away and puts
+                // its own folder of the same name, with the same file
+                // name inside, in its place.
+                fs::rename(dest.join("alpha"), dest.join("moved-away")).unwrap();
+                fs::create_dir(dest.join("alpha")).unwrap();
+                fs::write(dest.join("alpha/a1"), "someone else").unwrap();
+                Err(Error::Cancelled)
+            }
+        }
+    });
+    assert!(r.out.cancelled);
+    let after = tree(&dest);
+    assert_eq!(after["alpha/a1"], "someone else", "{after:?}");
+    assert_eq!(after["moved-away/a1"], "1", "{after:?}");
+    assert!(!after.contains_key("notes.txt"), "{after:?}");
+    assert!(!after.contains_key("beta/b1"), "{after:?}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn copy_rollback_removes_a_keep_both_file_from_an_earlier_folder() {
+    let root = scratch("copy-rollback-keep-both");
+    put(
+        &root.join("src"),
+        &[
+            ("alpha/a1", "1"),
+            ("alpha/dup.txt", "new"),
+            ("beta/b1", "1"),
+            ("beta/b2", "new"),
+        ],
+    );
+    fs::create_dir_all(root.join("dest")).unwrap();
+    put(
+        &root.join("dest"),
+        &[("alpha/dup.txt", "old"), ("beta/b2", "old")],
+    );
+    let r = run(JobKind::Copy, &root, &["alpha", "beta"], |p| match p.kind {
+        ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+        _ if p.name == "dup.txt" => pick(Conflict::Rename, false),
+        _ => Err(Error::Cancelled),
+    });
+    assert!(r.out.cancelled);
+    assert_eq!(
+        tree(&root.join("dest")),
+        want(&[
+            ("alpha/", ""),
+            ("alpha/dup.txt", "old"),
+            ("beta/", ""),
+            ("beta/b2", "old"),
+        ])
+    );
+    assert_eq!(
+        r.out.toast(JobKind::Copy).text,
+        "Copied 0 items, then cancelled"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn copy_rollback_does_not_report_special_files_skipped_in_rolled_back_folders() {
+    let root = scratch("copy-rollback-skipped-pipe");
+    put(
+        &root.join("src"),
+        &[("alpha/a1", "1"), ("beta/b1", "1"), ("beta/b2", "new")],
+    );
+    let fifo = root.join("src/alpha/pipe");
+    let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+    fs::create_dir_all(root.join("dest")).unwrap();
+    put(&root.join("dest"), &[("beta/b2", "old")]);
+    let r = run(JobKind::Copy, &root, &["alpha", "beta"], |p| match p.kind {
+        ConflictKind::FolderFolder => pick(Conflict::Replace, false),
+        _ => Err(Error::Cancelled),
+    });
+    assert!(r.out.cancelled);
+    assert!(
+        r.out.report.skipped.is_empty(),
+        "{:?}",
+        r.out.report.skipped
+    );
+    let t = r.out.toast(JobKind::Copy);
+    assert_eq!(t.text, "Copied 0 items, then cancelled");
+    assert!(t.details.is_empty(), "{:?}", t.details);
+    fs::remove_dir_all(&root).unwrap();
+}
