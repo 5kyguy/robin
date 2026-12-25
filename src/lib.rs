@@ -9,6 +9,7 @@ pub mod awake;
 pub mod cli;
 pub mod clipboard;
 pub mod delegate;
+pub mod desktop;
 pub mod devices;
 pub mod error;
 pub mod fixture;

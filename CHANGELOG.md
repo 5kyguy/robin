@@ -9,6 +9,20 @@ Pushing a `v*` tag whose version matches `Cargo.toml` makes CI build the
 release tarball and publish the GitHub Release; see the
 [Releases page](https://github.com/5kyguy/robin/releases).
 
+## [Unreleased]
+
+### Added
+
+- The window title follows the open folder, so the bar shows the place.
+- A second launch talks to the running window: a plain start raises it, a path opens it, and `--select` reveals a file.
+- Context menus offer the R2-D2 handoffs: wallpaper, share, annotate, open terminal here, and About (theme follows R2-D2).
+- Enter on a PDF opens Zathura and on an archive File Roller.
+
+### Changed
+
+- Missing `theme.json` falls back to the desktop White palette.
+- The window follows the desktop text size and reduced-motion setting.
+
 ## [0.1.1] - 2026-12-21
 
 ### Fixed

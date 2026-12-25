@@ -96,6 +96,16 @@ impl Theme {
         ])
     }
 
+    /// Dark roles for the White accent in R2-D2's `palette.toml`. This is
+    /// the desktop fallback when a wallpaper cannot be read, and Robin's
+    /// fallback when `theme.json` is missing.
+    pub fn white() -> Self {
+        Self::from_hex([
+            "#0C0C0C", "#181818", "#4A4A4A", "#FFFFFF", "#0A0A0A", "#F7F7F7", "#A3A3A3", "#FF2A4A",
+            "#2A0008", "#FFB000", "#2A2100", "#E6E6E6", "#F7F7F7",
+        ])
+    }
+
     fn from_hex(values: [&str; 13]) -> Self {
         let color = |index: usize| Rgba::parse(values[index]).expect("built-in theme color");
         Self {
@@ -134,7 +144,7 @@ impl Theme {
             .or_else(|| value.get("dark"))
             .or_else(|| value.get("Dark"))
             .unwrap_or(&value);
-        let mut theme = Self::cyan();
+        let mut theme = Self::white();
         assign(&mut theme.bg, roles, "bg");
         assign(&mut theme.surface, roles, "surface");
         assign(&mut theme.line, roles, "line");
@@ -176,11 +186,11 @@ pub fn state_theme_path() -> PathBuf {
     base.join("r2-d2").join("theme.json")
 }
 
-/// The desktop's theme document, or the cyan reference when R2-D2's state
-/// directory has none (no R2-D2, or no theme picked yet).
+/// The desktop's theme document, or the White/monochrome fallback when
+/// R2-D2's state directory has none (no R2-D2, or no theme picked yet).
 pub fn load_user_or_default() -> Theme {
     let path = state_theme_path();
-    Theme::load_path(&path).unwrap_or_else(|_| Theme::cyan())
+    Theme::load_path(&path).unwrap_or_else(|_| Theme::white())
 }
 
 #[cfg(test)]
@@ -194,6 +204,32 @@ mod tests {
         assert_eq!(theme.accent, Rgba::rgb(0x00, 0xe5, 0xff));
         assert_eq!(theme.danger, Rgba::rgb(0xff, 0x2a, 0x4a));
         assert_eq!(theme.warning, Rgba::rgb(0xff, 0xb0, 0x00));
+    }
+
+    #[test]
+    fn white_matches_the_r2d2_fallback() {
+        let theme = Theme::white();
+        assert_eq!(theme.bg, Rgba::rgb(0x0c, 0x0c, 0x0c));
+        assert_eq!(theme.accent, Rgba::rgb(0xff, 0xff, 0xff));
+        assert_eq!(theme.surface, Rgba::rgb(0x18, 0x18, 0x18));
+        assert_eq!(theme.line, Rgba::rgb(0x4a, 0x4a, 0x4a));
+    }
+
+    #[test]
+    fn a_missing_document_falls_back_to_white() {
+        let root =
+            std::env::temp_dir().join(format!("robin-theme-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let had = std::env::var_os("XDG_STATE_HOME");
+        std::env::set_var("XDG_STATE_HOME", &root);
+        let theme = load_user_or_default();
+        match had {
+            Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+            None => std::env::remove_var("XDG_STATE_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(theme, Theme::white());
     }
 
     #[test]
@@ -211,7 +247,7 @@ mod tests {
         .unwrap();
         assert_eq!(theme.bg, Rgba::rgb(0x11, 0x11, 0x11));
         assert_eq!(theme.accent, Rgba::rgb(0xab, 0xcd, 0xef));
-        assert_eq!(theme.text, Theme::cyan().text);
+        assert_eq!(theme.text, Theme::white().text);
     }
 
     #[test]

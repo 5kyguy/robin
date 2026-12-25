@@ -1,6 +1,6 @@
 # Status
 
-Robin is in development. The visual spec is `docs/DESIGN.md` (Designr's spec, verbatim). The spec wins over the mockups.
+Robin is the R2-D2 file manager and media viewer. The visual spec is `docs/DESIGN.md` (Designr's spec, verbatim). The spec wins over the mockups.
 
 ## Design assets
 
@@ -11,7 +11,7 @@ Designr's mockups are committed at `docs/mockups/{01-list,02-grid,03-viewer,04-s
 ## Milestones
 
 | Milestone | State |
-|---|---|
+| --- | --- |
 | Docs (plan, design spec, status) | in review |
 | Spikes | recorded below |
 | Skeleton, CI, `--demo`, `--render` harness | in review |
@@ -53,7 +53,7 @@ Slint 1.17 adds `DragArea`, `DropArea`, and `data-transfer` for drag and drop in
 Created 50,000 small files in a temp directory and timed a cold listing:
 
 | Step | Time |
-|---|---|
+| --- | --- |
 | create | 0.801 s |
 | `listdir` | 0.013 s |
 | `lstat` of every name | 0.115 s |
@@ -89,7 +89,7 @@ Checked against `JetBrainsMonoNerdFont-Regular.ttf` (name ID 16: "JetBrainsMono 
 The spec's grid table left markdown, the code-language cells, font, and executable blank, and the list mockup's TOML glyph does not draw. These are the stand-ins, each present in that font:
 
 | Kind | Glyph | Codepoint | Nerd Font name |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | markdown | `󰍔` | U+F0354 | `md-language_markdown` |
 | rust | `󱘗` | U+F1617 | `md-language_rust` |
 | python | `󰌠` | U+F0320 | `md-language_python` |

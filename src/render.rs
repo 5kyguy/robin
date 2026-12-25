@@ -1376,6 +1376,7 @@ fn paint_in(
         mounts: Arc::new(mounts),
         prefs,
         devices,
+        pending: None,
     })?;
     // A view file left by a build that still had the density toggle:
     // the app stays comfortable whatever it says.
@@ -2585,7 +2586,8 @@ fn menu_keys_scene(ui: &AppWindow, view: &str, size: (u32, u32), home: &Path) ->
     let key = |text: &str| ui.invoke_key(text.into(), false, false, false);
     let down = "\u{F701}";
     match view {
-        // Menu key on the selected photo, then Down to Rename.
+        // Menu key on the selected photo, then Down past the photo's
+        // handoffs (Set as wallpaper, Annotate, Share) to Rename.
         "menu-keyboard" | "menu-typeahead" => {
             select_row(ui, "dune-sunset-0412.jpg");
             key(app::keys::MENU);
@@ -2593,7 +2595,7 @@ fn menu_keys_scene(ui: &AppWindow, view: &str, size: (u32, u32), home: &Path) ->
                 return Err(Error::Message(format!("overlay {:?}", ui.get_overlay())));
             }
             if view == "menu-keyboard" {
-                for _ in 0..4 {
+                for _ in 0..7 {
                     key(down);
                 }
                 let line = menu_line(ui, "Rename")?;

@@ -1601,7 +1601,7 @@ fn file_menu_scene(ui: &AppWindow, view: &str, size: (u32, u32)) {
             menu(one, (size.0 as f32 - 24.0, size.1 as f32 - 40.0), None);
         }
         // Opened with the Menu key: the first line is focused, then
-        // ↓ ↓ ↓ ↓ to Rename (the greyed Paste is skipped).
+        // ↓ five times to Rename, past Share (the greyed Paste is skipped).
         "menu-keyboard" => {
             select(&[photo]);
             menu(one, (280.0, 150.0), None);

@@ -43,6 +43,12 @@ fn sep() -> MenuItem {
 pub enum FileAct {
     Open,
     OpenWith,
+    /// Hand an image to the desktop's wallpaper setter.
+    Wallpaper,
+    /// Hand an image to the desktop's annotate tool.
+    Annotate,
+    /// Hand the item to the desktop's share sheet.
+    Share,
     Cut,
     Copy,
     Paste,
@@ -61,6 +67,9 @@ pub struct FileCtx {
     pub count: usize,
     /// The right-clicked item is a folder.
     pub dir: bool,
+    /// The right-clicked item is an image: it can be the wallpaper or be
+    /// annotated.
+    pub image: bool,
     /// Something is cut or copied.
     pub can_paste: bool,
     /// No trash here (a phone, a drive without one, the Trash itself):
@@ -84,12 +93,14 @@ pub struct FileCtx {
 /// its tooltip gives.
 const ONE_TO_RENAME: &str = "Select one item to rename";
 const ONE_TO_OPEN_WITH: &str = "Select one item to open with another app";
+const ONE_TO_HAND_OFF: &str = "Select one item to hand it to the desktop";
 const FOLDERS_OPEN_HERE: &str = "Folders open in Robin";
 const NOTHING_TO_PASTE: &str = "Nothing to paste: cut or copy something first";
 const RESTORE_FIRST: &str = "Restore it from the Trash first";
 
-/// The file menu (DESIGN §7), top to bottom: Open · Open with… · ─ ·
-/// Cut · Copy · Paste · Rename · ─ · Move to Trash (or Delete
+/// The file menu (DESIGN §7), top to bottom: Open · Open with… · the
+/// desktop handoffs (Set as wallpaper and Annotate for an image, Share) ·
+/// ─ · Cut · Copy · Paste · Rename · ─ · Move to Trash (or Delete
 /// permanently) · ─ · Copy path · Properties. Each line comes with what
 /// it does; lines the location can't do are greyed with a reason.
 pub fn file_menu_for(ctx: &FileCtx, compact: bool) -> Vec<(MenuItem, Option<FileAct>)> {
@@ -129,13 +140,35 @@ pub fn file_menu_for(ctx: &FileCtx, compact: bool) -> Vec<(MenuItem, Option<File
     } else {
         item("󰩺", "Move to Trash", "Del")
     };
-    let lines: Vec<(MenuItem, Option<FileAct>, Option<String>)> = vec![
+    let hand_off = if many {
+        Some(ONE_TO_HAND_OFF.to_string())
+    } else if ctx.in_trash {
+        Some(RESTORE_FIRST.to_string())
+    } else {
+        None
+    };
+    let mut lines: Vec<(MenuItem, Option<FileAct>, Option<String>)> = vec![
         (item("󰏌", "Open", "Enter"), Some(FileAct::Open), None),
         (
             item("󰘔", "Open with…", ""),
             Some(FileAct::OpenWith),
             open_with,
         ),
+    ];
+    if ctx.image {
+        lines.push((
+            item("󰸉", "Set as wallpaper", ""),
+            Some(FileAct::Wallpaper),
+            hand_off.clone(),
+        ));
+        lines.push((
+            item("󰏫", "Annotate", ""),
+            Some(FileAct::Annotate),
+            hand_off.clone(),
+        ));
+    }
+    lines.push((item("󰒃", "Share", ""), Some(FileAct::Share), hand_off));
+    lines.extend([
         (sep(), None, None),
         (item("󰆐", "Cut", "Ctrl+X"), Some(FileAct::Cut), cut),
         (item("󰆏", "Copy", "Ctrl+C"), Some(FileAct::Copy), None),
@@ -146,7 +179,7 @@ pub fn file_menu_for(ctx: &FileCtx, compact: bool) -> Vec<(MenuItem, Option<File
         (sep(), None, None),
         (item("󰌷", "Copy path", ""), Some(FileAct::CopyPath), None),
         (item("󰋽", "Properties", ""), Some(FileAct::Properties), None),
-    ];
+    ]);
     let line_h = if compact { 24.0 } else { 28.0 };
     let mut top = 0.0;
     lines
@@ -231,6 +264,7 @@ pub enum BgAct {
     OpenTerminal,
     CopyPath,
     Properties,
+    About,
 }
 
 /// What the background menu needs to know about the open folder to tick
@@ -325,7 +359,7 @@ pub const TICK: &str = "\u{f012c}";
 /// The background menu (DESIGN §7), in the item menu's style: New folder ·
 /// New file › (Empty file, Markdown file, From template ›) · ─ · Paste · Select
 /// all · ─ · View › · Sort by › · Show hidden · ─ · Open terminal here ·
-/// Copy path · Properties. The current choices carry a check mark; lines
+/// Copy path · Properties · ─ · About. The current choices carry a check mark; lines
 /// the folder can't do are greyed with a reason. Every level's lines have
 /// their `top` set.
 pub fn background_menu_for(ctx: &BgCtx, compact: bool) -> Vec<BgNode> {
@@ -426,6 +460,8 @@ pub fn background_menu_for(ctx: &BgCtx, compact: bool) -> Vec<BgNode> {
             None
         }),
         BgNode::leaf(item("󰋽", "Properties", ""), BgAct::Properties),
+        BgNode::rule(),
+        BgNode::leaf(item("󰋼", "About", ""), BgAct::About),
     ];
     stack_nodes(&mut nodes, compact);
     nodes
@@ -643,15 +679,40 @@ mod tests {
         let menu = file_menu();
         assert_eq!(
             labels(&menu).join(" · "),
-            "Open · Open with… · ─ · Cut · Copy · Paste · Rename · ─ · \
+            "Open · Open with… · Share · ─ · Cut · Copy · Paste · Rename · ─ · \
              Move to Trash · ─ · Copy path · Properties"
         );
         assert!(menu.iter().all(|i| !i.off), "a plain file can do it all");
         let rename = menu.iter().find(|i| i.label == "Rename").unwrap();
         assert_eq!(rename.shortcut, "F2");
-        // Lines are 28 tall, separators 9: Rename sits under two lines,
+        // Lines are 28 tall, separators 9: Rename sits under three lines,
         // a separator and three more.
-        assert_eq!(rename.top, 28.0 * 5.0 + 9.0);
+        assert_eq!(rename.top, 28.0 * 6.0 + 9.0);
+    }
+
+    #[test]
+    fn an_image_adds_the_wallpaper_and_annotate_handoffs() {
+        let menu = ctx(|c| c.image = true);
+        let labels: Vec<_> = menu.iter().map(|l| l.0.label.to_string()).collect();
+        assert_eq!(
+            labels[..5],
+            [
+                "Open",
+                "Open with…",
+                "Set as wallpaper",
+                "Annotate",
+                "Share"
+            ]
+        );
+        let many = ctx(|c| {
+            c.image = true;
+            c.count = 2;
+        });
+        for act in [FileAct::Wallpaper, FileAct::Annotate, FileAct::Share] {
+            let l = line(&many, act);
+            assert!(l.off);
+            assert_eq!(l.tip, ONE_TO_HAND_OFF);
+        }
     }
 
     fn ctx(f: impl FnOnce(&mut FileCtx)) -> Vec<(MenuItem, Option<FileAct>)> {
@@ -715,12 +776,20 @@ mod tests {
     }
 
     #[test]
-    fn several_items_grey_rename_and_open_with_only() {
+    fn several_items_grey_rename_open_with_and_share_only() {
         let menu = ctx(|c| c.count = 3);
         assert_eq!(line(&menu, FileAct::Rename).tip, ONE_TO_RENAME);
         assert_eq!(line(&menu, FileAct::OpenWith).tip, ONE_TO_OPEN_WITH);
+        assert_eq!(line(&menu, FileAct::Share).tip, ONE_TO_HAND_OFF);
         let off: Vec<_> = menu.iter().filter(|l| l.0.off).map(|l| l.1).collect();
-        assert_eq!(off, [Some(FileAct::OpenWith), Some(FileAct::Rename)]);
+        assert_eq!(
+            off,
+            [
+                Some(FileAct::OpenWith),
+                Some(FileAct::Share),
+                Some(FileAct::Rename)
+            ]
+        );
     }
 
     #[test]
@@ -767,7 +836,7 @@ mod tests {
         assert_eq!(
             names(&m).join(" · "),
             "New folder · New file › · ─ · Paste · Select all · ─ · View › · Sort by › · \
-             Show hidden · ─ · Open terminal here · Copy path · Properties"
+             Show hidden · ─ · Open terminal here · Copy path · Properties · ─ · About"
         );
         assert_eq!(at(&m, "New folder").item.shortcut, "Ctrl+Shift+N");
         assert_eq!(at(&m, "Paste").item.shortcut, "Ctrl+V");

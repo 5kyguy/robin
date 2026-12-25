@@ -15,7 +15,7 @@ where
     let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
     let mut iter = args.iter();
     match iter.next().and_then(|s| s.to_str()) {
-        None if have_display() => crate::app::run(crate::app::start_dir(None)),
+        None if have_display() => open_window(None, false),
         None | Some("--help") | Some("-h") => {
             print_help();
             Ok(0)
@@ -25,7 +25,7 @@ where
         Some("--render") => render(iter, false),
         Some("--render-mock") => render(iter, true),
         Some(other) if !other.starts_with('-') => {
-            crate::app::run(crate::app::start_dir(Some(std::path::Path::new(other))))
+            open_window(Some(std::path::Path::new(other)), false)
         }
         Some(other) => Err(Error::Message(format!(
             "unknown argument {other}. Try `robin --help`."
@@ -40,6 +40,7 @@ robin — file manager for R2-D2
 
 Usage:
   robin [DIR]                 open DIR (default: home) in a window
+  robin --select FILE         reveal FILE in the running window
   robin --demo [--out DIR]
   robin --render <view> [--fixture DIR] [--size WxH] [--density comfortable|compact]
                         [--theme cyan|black] [--out FILE]
@@ -78,9 +79,32 @@ fn select_file<'a>(mut iter: impl Iterator<Item = &'a std::ffi::OsString>) -> Re
     let file = iter
         .next()
         .ok_or_else(|| Error::Message("--select needs a file".into()))?;
-    let sock = crate::instance::runtime_socket();
-    crate::instance::send_select(&sock, std::path::Path::new(file))?;
-    Ok(0)
+    open_window(Some(std::path::Path::new(&file)), true)
+}
+
+/// Talk to a running Robin, or start one. A second `robin` raises the
+/// window; `robin DIR` navigates it; `robin --select FILE` reveals FILE.
+fn open_window(arg: Option<&std::path::Path>, select: bool) -> Result<i32> {
+    if !have_display() {
+        return Err(Error::Message("no display".into()));
+    }
+    let (dir, pending) = crate::app::start_at(arg, select);
+    let request = match (&pending, arg) {
+        (Some(crate::app::Pending::Select(name)), _) => {
+            crate::instance::Request::Select(dir.join(name))
+        }
+        (Some(crate::app::Pending::Open(name)), _) => {
+            crate::instance::Request::Open(dir.join(name))
+        }
+        (None, Some(_)) => crate::instance::Request::Open(dir.clone()),
+        (None, None) => crate::instance::Request::Raise,
+    };
+    if crate::instance::forward(&request) {
+        return Ok(0);
+    }
+    let mut launch = crate::app::Launch::system(dir);
+    launch.pending = pending;
+    crate::app::run_with(launch)
 }
 
 fn default_demo_dir() -> PathBuf {

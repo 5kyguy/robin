@@ -5,6 +5,12 @@ import { ListView } from "std-widgets.slint";
 
 // Column x positions are computed once from the list width. Header and rows
 // both call these. Name is whatever is left; the other cells do not move.
+// Desktop text size from R2-D2 Setup → Text size. Nested components
+// multiply their sizes by this; 1 is the 12px default.
+export global Type {
+    in-out property <float> scale: 1;
+}
+
 export global Columns {
     out property <length> pad: 12px;
     out property <length> icon-w: 20px;
@@ -233,7 +239,7 @@ component StateButton inherits Rectangle {
     border-width: ring ? 2px : primary ? 0px : 1px;
     border-color: ring ? (primary ? ink : accent) : line-ink;
     background: primary ? (button-touch.has-hover ? accent.with-alpha(0.85) : accent) : (button-touch.has-hover ? hover-bg : transparent);
-    button-label := Text { text: label; font-size: 12px; color: primary ? on-accent : ink; horizontal-alignment: center; vertical-alignment: center; }
+    button-label := Text { text: label; font-size: (12px) * Type.scale; color: primary ? on-accent : ink; horizontal-alignment: center; vertical-alignment: center; }
     button-touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
@@ -267,7 +273,7 @@ component AlwaysCheck inherits Rectangle {
                 border-color: ring ? accent : line-ink;
                 border-width: ring ? 2px : 1px;
                 background: checked ? accent : transparent;
-                if checked: Text { text: "󰄬"; font-size: 12px; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
+                if checked: Text { text: "󰄬"; font-size: (12px) * Type.scale; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
             }
             if ring: Rectangle {
                 x: -4px;
@@ -281,7 +287,7 @@ component AlwaysCheck inherits Rectangle {
         }
         always-label := Text {
             text: caption;
-            font-size: 12px;
+            font-size: (12px) * Type.scale;
             color: ink;
             vertical-alignment: center;
             wrap: word-wrap;
@@ -350,10 +356,10 @@ component MenuPanel inherits Rectangle {
                         padding-left: 8px;
                         padding-right: 8px;
                         spacing: 8px;
-                        Text { text: item.glyph; width: 16px; font-size: 14px; color: item.danger ? danger : muted; vertical-alignment: center; horizontal-alignment: center; }
-                        Text { text: item.label; font-size: 12px; color: item.danger ? danger : ink; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                        if item.shortcut != "": Text { text: item.shortcut; font-size: 11px; color: item.danger ? danger : muted; vertical-alignment: center; }
-                        if item.sub: Text { text: "󰅂"; font-size: 12px; color: muted; vertical-alignment: center; }
+                        Text { text: item.glyph; width: 16px; font-size: (14px) * Type.scale; color: item.danger ? danger : muted; vertical-alignment: center; horizontal-alignment: center; }
+                        Text { text: item.label; font-size: (12px) * Type.scale; color: item.danger ? danger : ink; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        if item.shortcut != "": Text { text: item.shortcut; font-size: (11px) * Type.scale; color: item.danger ? danger : muted; vertical-alignment: center; }
+                        if item.sub: Text { text: "󰅂"; font-size: (12px) * Type.scale; color: muted; vertical-alignment: center; }
                     }
                     line-touch := TouchArea {
                         mouse-cursor: item.off ? MouseCursor.default : MouseCursor.pointer;
@@ -391,7 +397,7 @@ component KeyCap inherits Rectangle {
     border-radius: 2px;
     border-width: 1px;
     border-color: line-ink;
-    cap-label := Text { text: key; font-size: 11px; color: ink; horizontal-alignment: center; vertical-alignment: center; }
+    cap-label := Text { text: key; font-size: (11px) * Type.scale; color: ink; horizontal-alignment: center; vertical-alignment: center; }
 }
 
 component SideRow inherits Rectangle {
@@ -442,7 +448,7 @@ component SideRow inherits Rectangle {
         y: 0px;
         width: 18px;
         height: parent.height;
-        font-size: 14px;
+        font-size: (14px) * Type.scale;
         color: muted;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -461,7 +467,7 @@ component SideRow inherits Rectangle {
         y: 0px;
         width: parent.width - 38px - 72px - (pill != "" ? pill-box.width + 6px - 36px : 0px);
         height: parent.height;
-        font-size: 12px;
+        font-size: (12px) * Type.scale;
         color: dim ? muted : ink;
         horizontal-alignment: left;
         vertical-alignment: center;
@@ -475,7 +481,7 @@ component SideRow inherits Rectangle {
         y: (parent.height - self.height) / 2;
         border-radius: 8px;
         background: muted.with-alpha(0.14);
-        pill-text := Text { text: pill; font-size: 10px; color: muted; horizontal-alignment: center; vertical-alignment: center; }
+        pill-text := Text { text: pill; font-size: (10px) * Type.scale; color: muted; horizontal-alignment: center; vertical-alignment: center; }
     }
     if show-eject: Rectangle {
         x: parent.width - 4px - 22px;
@@ -484,7 +490,7 @@ component SideRow inherits Rectangle {
         height: 22px;
         border-radius: 4px;
         background: eject-touch.has-hover ? hover-bg : transparent;
-        Text { text: "󰇪"; font-size: 14px; color: eject-touch.has-hover ? ink : muted; horizontal-alignment: center; vertical-alignment: center; }
+        Text { text: "󰇪"; font-size: (14px) * Type.scale; color: eject-touch.has-hover ? ink : muted; horizontal-alignment: center; vertical-alignment: center; }
     }
     eject-touch := TouchArea {
         x: parent.width - 4px - 22px;
@@ -500,7 +506,7 @@ component SideRow inherits Rectangle {
         y: 0px;
         width: 64px;
         height: parent.height;
-        font-size: 11px;
+        font-size: (11px) * Type.scale;
         color: muted;
         horizontal-alignment: right;
         vertical-alignment: center;
@@ -516,7 +522,7 @@ component SideRow inherits Rectangle {
         background: tip-bg;
         border-width: 1px;
         border-color: tip-line;
-        tip-text := Text { text: "Power off"; font-size: 11px; color: ink; horizontal-alignment: center; vertical-alignment: center; }
+        tip-text := Text { text: "Power off"; font-size: (11px) * Type.scale; color: ink; horizontal-alignment: center; vertical-alignment: center; }
     }
 }
 
@@ -620,7 +626,7 @@ component Tile inherits Rectangle {
                 height: parent.height;
                 wrap: no-wrap;
                 overflow: clip;
-                font-size: tile * 0.32;
+                font-size: (tile * 0.32) * Type.scale;
                 color: role == 2 ? danger : role == 3 ? warning : role == 1 ? accent : role == 4 ? muted : ink;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -632,7 +638,7 @@ component Tile inherits Rectangle {
                 height: 14px;
                 border-radius: 2px;
                 background: #000000.with-alpha(0.62);
-                Text { text: badge; font-size: 9px; font-weight: 600; color: #e7fbff; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: badge; font-size: (9px) * Type.scale; font-weight: 600; color: #e7fbff; horizontal-alignment: center; vertical-alignment: center; }
             }
             if badge == "HEIC" || badge == "HEIF" || badge == "RAW": Rectangle {
                 x: 4px;
@@ -643,7 +649,7 @@ component Tile inherits Rectangle {
                 background: #000000.with-alpha(0.78);
                 grid-badge := Text {
                     text: badge;
-                    font-size: 9px;
+                    font-size: (9px) * Type.scale;
                     font-weight: 600;
                     letter-spacing: 0.8px;
                     color: #ffffff;
@@ -654,7 +660,7 @@ component Tile inherits Rectangle {
         }
         Text {
             text: label;
-            font-size: 12px;
+            font-size: (12px) * Type.scale;
             color: ink;
             horizontal-alignment: center;
             overflow: elide;
@@ -688,7 +694,7 @@ component Tile inherits Rectangle {
                 width: parent.width - 12px;
                 height: parent.height;
                 text <=> root.edit-text;
-                font-size: 12px;
+                font-size: (12px) * Type.scale;
                 color: ink;
                 selection-background-color: accent.with-alpha(0.45);
                 selection-foreground-color: ink;
@@ -719,7 +725,7 @@ component Tile inherits Rectangle {
         background: field-bg;
         border-width: 1px;
         border-color: danger;
-        tile-error := Text { x: 6px; width: parent.width - 12px; height: parent.height; text: edit-error; font-size: 11px; color: danger; vertical-alignment: center; wrap: word-wrap; }
+        tile-error := Text { x: 6px; width: parent.width - 12px; height: parent.height; text: edit-error; font-size: (11px) * Type.scale; color: danger; vertical-alignment: center; wrap: word-wrap; }
     }
 }
 
@@ -756,7 +762,7 @@ component JobRow inherits Rectangle {
         y: 0px;
         width: 20px;
         height: parent.height;
-        font-size: 16px;
+        font-size: (16px) * Type.scale;
         color: failed ? danger-ink : accent-ink;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -767,7 +773,7 @@ component JobRow inherits Rectangle {
         y: 0px;
         width: label-w;
         height: parent.height;
-        font-size: 12px;
+        font-size: (12px) * Type.scale;
         color: ink;
         horizontal-alignment: left;
         vertical-alignment: center;
@@ -795,7 +801,7 @@ component JobRow inherits Rectangle {
         y: 0px;
         width: stats-w;
         height: parent.height;
-        font-size: 11px;
+        font-size: (11px) * Type.scale;
         color: muted-ink;
         horizontal-alignment: right;
         vertical-alignment: center;
@@ -807,7 +813,7 @@ component JobRow inherits Rectangle {
         y: 0px;
         width: action-w;
         height: parent.height;
-        font-size: 12px;
+        font-size: (12px) * Type.scale;
         color: accent-ink;
         horizontal-alignment: right;
         vertical-alignment: center;
@@ -824,7 +830,7 @@ component JobRow inherits Rectangle {
         border-radius: 3px;
         Text {
             text: "󰏤";
-            font-size: 14px;
+            font-size: (14px) * Type.scale;
             color: ink;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -838,7 +844,7 @@ component JobRow inherits Rectangle {
         border-radius: 3px;
         Text {
             text: "󰅖";
-            font-size: 14px;
+            font-size: (14px) * Type.scale;
             color: ink;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -850,7 +856,7 @@ component JobRow inherits Rectangle {
         y: 0px;
         width: 56px;
         height: parent.height;
-        font-size: 11px;
+        font-size: (11px) * Type.scale;
         color: ink;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -861,7 +867,7 @@ component JobRow inherits Rectangle {
         y: 0px;
         width: 56px;
         height: parent.height;
-        font-size: 11px;
+        font-size: (11px) * Type.scale;
         color: muted-ink;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -896,7 +902,7 @@ component FilmTile inherits Rectangle {
         height: parent.height;
         // With a chip in the corner, sit a little lower so they don't touch.
         y: badge != "" ? 3px : 0px;
-        font-size: 20px;
+        font-size: (20px) * Type.scale;
         color: ink;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -911,7 +917,7 @@ component FilmTile inherits Rectangle {
         background: #000000a0;
         Text {
             text: "󰐊";
-            font-size: parent.width * 0.6;
+            font-size: (parent.width * 0.6) * Type.scale;
             color: #ffffff;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -934,7 +940,7 @@ component FilmTile inherits Rectangle {
         background: #000000.with-alpha(0.78);
         film-badge := Text {
             text: badge;
-            font-size: 9px;
+            font-size: (9px) * Type.scale;
             font-weight: 600;
             letter-spacing: 0.8px;
             color: #ffffff;
@@ -958,7 +964,7 @@ component MetaRow inherits Rectangle {
         y: 0px;
         width: key-w;
         height: parent.height;
-        font-size: 12px;
+        font-size: (12px) * Type.scale;
         color: muted-ink;
         horizontal-alignment: left;
         vertical-alignment: center;
@@ -969,7 +975,7 @@ component MetaRow inherits Rectangle {
         y: 0px;
         width: parent.width - key-w;
         height: parent.height;
-        font-size: 12px;
+        font-size: (12px) * Type.scale;
         color: ink;
         horizontal-alignment: right;
         vertical-alignment: center;
@@ -979,7 +985,7 @@ component MetaRow inherits Rectangle {
 
 // A section heading in the viewer's info panel: FILE, CAMERA, LOCATION.
 component InfoHeading inherits Text {
-    font-size: 11px;
+    font-size: (11px) * Type.scale;
     font-weight: 700;
     letter-spacing: 1px;
     height: 20px;
@@ -1005,8 +1011,8 @@ component InfoBody inherits VerticalLayout {
     padding: 16px;
     spacing: 0px;
     alignment: start;
-    Text { text: name; font-size: 13px; font-weight: 700; color: ink; height: 20px; overflow: elide; }
-    Text { text: dir; font-size: 11px; color: muted-ink; height: 18px; overflow: elide; }
+    Text { text: name; font-size: (13px) * Type.scale; font-weight: 700; color: ink; height: 20px; overflow: elide; }
+    Text { text: dir; font-size: (11px) * Type.scale; color: muted-ink; height: 18px; overflow: elide; }
     Rectangle { height: 12px; }
     InfoHeading { text: "FILE"; color: muted-ink; }
     for f in facts: MetaRow { key: f.key; value: f.value; ink: ink; muted-ink: muted-ink; key-w: 80px; }
@@ -1017,7 +1023,7 @@ component InfoBody inherits VerticalLayout {
     if has-location: InfoHeading { text: "LOCATION"; color: muted-ink; }
     if has-location: Rectangle {
         height: 20px;
-        Text { text: "This photo has a location"; x: 0px; width: parent.width - 20px; height: parent.height; font-size: 12px; color: ink; overflow: elide; vertical-alignment: center; }
+        Text { text: "This photo has a location"; x: 0px; width: parent.width - 20px; height: parent.height; font-size: (12px) * Type.scale; color: ink; overflow: elide; vertical-alignment: center; }
         Text {
             // A fixed 20px box, right-aligned 16px from the panel edge
             // (the body's padding). The glyph is left-aligned in that
@@ -1026,7 +1032,7 @@ component InfoBody inherits VerticalLayout {
             x: parent.width - 20px;
             width: 20px;
             height: parent.height;
-            font-size: 16px;
+            font-size: (16px) * Type.scale;
             color: eye-touch.has-hover ? accent : muted-ink;
             horizontal-alignment: left;
             vertical-alignment: center;
@@ -1040,7 +1046,7 @@ component InfoBody inherits VerticalLayout {
             text: "Copy";
             x: parent.width - self.width;
             height: parent.height;
-            font-size: 12px;
+            font-size: (12px) * Type.scale;
             color: accent;
             vertical-alignment: center;
             TouchArea { mouse-cursor: pointer; clicked => { root.copy(); } }
@@ -1074,15 +1080,15 @@ component ShowPill inherits Rectangle {
         alignment: center;
         spacing: root.width < 300px ? 12px : 20px;
         Text {
-            text: "󰁍"; font-size: 16px; color: ink; vertical-alignment: center;
+            text: "󰁍"; font-size: (16px) * Type.scale; color: ink; vertical-alignment: center;
             TouchArea { mouse-cursor: pointer; clicked => { root.command("prev"); } }
         }
         Text {
-            text: paused ? "󰐊" : "󰏤"; font-size: 18px; color: ink; vertical-alignment: center;
+            text: paused ? "󰐊" : "󰏤"; font-size: (18px) * Type.scale; color: ink; vertical-alignment: center;
             TouchArea { mouse-cursor: pointer; clicked => { root.command("toggle"); } }
         }
         Text {
-            text: "󰁔"; font-size: 16px; color: ink; vertical-alignment: center;
+            text: "󰁔"; font-size: (16px) * Type.scale; color: ink; vertical-alignment: center;
             TouchArea { mouse-cursor: pointer; clicked => { root.command("next"); } }
         }
         Rectangle {
@@ -1097,16 +1103,16 @@ component ShowPill inherits Rectangle {
                 border-width: 1px;
                 border-color: picker ? accent : line;
                 background: picker ? accent.with-alpha(0.18) : chip-touch.has-hover ? hover-bg : transparent;
-                Text { text: interval; font-size: 12px; color: ink; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: interval; font-size: (12px) * Type.scale; color: ink; horizontal-alignment: center; vertical-alignment: center; }
                 chip-touch := TouchArea { mouse-cursor: pointer; clicked => { root.command("picker"); } }
             }
         }
         Text {
-            text: "󰑖"; font-size: 16px; color: looping ? accent : ink; vertical-alignment: center;
+            text: "󰑖"; font-size: (16px) * Type.scale; color: looping ? accent : ink; vertical-alignment: center;
             TouchArea { mouse-cursor: pointer; clicked => { root.command("loop"); } }
         }
         Text {
-            text: "󰓛"; font-size: 16px; color: ink; vertical-alignment: center;
+            text: "󰓛"; font-size: (16px) * Type.scale; color: ink; vertical-alignment: center;
             TouchArea { mouse-cursor: pointer; clicked => { root.command("stop"); } }
         }
     }
@@ -1134,7 +1140,7 @@ component IntervalMenu inherits Rectangle {
             height: 28px;
             border-radius: 6px;
             background: current == n + "s" ? accent.with-alpha(0.18) : t.has-hover ? hover-bg : transparent;
-            Text { text: n + "s"; font-size: 12px; color: ink; horizontal-alignment: center; vertical-alignment: center; }
+            Text { text: n + "s"; font-size: (12px) * Type.scale; color: ink; horizontal-alignment: center; vertical-alignment: center; }
             t := TouchArea { mouse-cursor: pointer; clicked => { root.pick(n); } }
         }
     }
@@ -1155,14 +1161,14 @@ component EndToast inherits Rectangle {
     border-radius: 10px;
     border-width: 1px;
     border-color: line;
-    Text { text: "󰋽"; x: 14px; width: 18px; height: parent.height; font-size: 14px; color: accent; vertical-alignment: center; }
-    Text { text: "End of slideshow"; x: 38px; width: parent.width - 38px - 104px; height: parent.height; font-size: 13px; color: ink; overflow: elide; vertical-alignment: center; }
+    Text { text: "󰋽"; x: 14px; width: 18px; height: parent.height; font-size: (14px) * Type.scale; color: accent; vertical-alignment: center; }
+    Text { text: "End of slideshow"; x: 38px; width: parent.width - 38px - 104px; height: parent.height; font-size: (13px) * Type.scale; color: ink; overflow: elide; vertical-alignment: center; }
     Text {
         text: "Restart";
         x: parent.width - 100px;
         width: 60px;
         height: parent.height;
-        font-size: 12px;
+        font-size: (12px) * Type.scale;
         color: accent;
         horizontal-alignment: right;
         vertical-alignment: center;
@@ -1173,7 +1179,7 @@ component EndToast inherits Rectangle {
         x: parent.width - 30px;
         width: 18px;
         height: parent.height;
-        font-size: 14px;
+        font-size: (14px) * Type.scale;
         color: muted-ink;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -1209,7 +1215,7 @@ component TypeRow inherits Rectangle {
         y: 0px;
         width: max(name-min, parent.width - 18px - gapw - (with-count ? colw + gapw + colw : colw));
         height: parent.height;
-        font-size: 12px;
+        font-size: (12px) * Type.scale;
         color: ink;
         overflow: elide;
         vertical-alignment: center;
@@ -1220,7 +1226,7 @@ component TypeRow inherits Rectangle {
         y: 0px;
         width: colw;
         height: parent.height;
-        font-size: 12px;
+        font-size: (12px) * Type.scale;
         color: muted-ink;
         horizontal-alignment: right;
         vertical-alignment: center;
@@ -1231,7 +1237,7 @@ component TypeRow inherits Rectangle {
         y: 0px;
         width: colw;
         height: parent.height;
-        font-size: 12px;
+        font-size: (12px) * Type.scale;
         color: ink;
         horizontal-alignment: right;
         vertical-alignment: center;
@@ -1271,7 +1277,7 @@ component HeaderCell inherits Rectangle {
         text: root.sorted ? (root.align-right ? (root.desc ? "󰁅  " : "󰁝  ") + root.label : root.label + (root.desc ? "  󰁅" : "  󰁝")) : root.label;
         width: parent.width;
         height: parent.height;
-        font-size: 11px;
+        font-size: (11px) * Type.scale;
         font-weight: 700;
         letter-spacing: 1px;
         color: root.sorted ? root.accent : root.muted;
@@ -1288,6 +1294,11 @@ component HeaderCell inherits Rectangle {
 export component AppWindow inherits Window {
     property <length> row-h: compact ? 24px : 30px;
     in property <bool> harness: true;
+    // The desktop's reduced-motion setting: the crossfades and the track
+    // animation become cuts.
+    in property <bool> reduce-motion: false;
+    // The open folder, or the viewed file.
+    in property <string> window-title: "Robin";
     // The colours come from Rust (`apply_theme` sets the `-in` ones). The
     // plain-named mirrors crossfade to them over 120ms, so a live theme
     // reload fades in; while `harness` is set the duration is 0 and
@@ -1315,17 +1326,17 @@ export component AppWindow inherits Window {
     out property <color> on-danger: root.on-danger-in;
     out property <color> warning: root.warning-in;
     out property <color> on-warning: root.on-warning-in;
-    animate bg { duration: root.harness ? 0ms : 120ms; }
-    animate surface { duration: root.harness ? 0ms : 120ms; }
-    animate text { duration: root.harness ? 0ms : 120ms; }
-    animate muted { duration: root.harness ? 0ms : 120ms; }
-    animate accent { duration: root.harness ? 0ms : 120ms; }
-    animate on-accent { duration: root.harness ? 0ms : 120ms; }
-    animate line { duration: root.harness ? 0ms : 120ms; }
-    animate danger { duration: root.harness ? 0ms : 120ms; }
-    animate on-danger { duration: root.harness ? 0ms : 120ms; }
-    animate warning { duration: root.harness ? 0ms : 120ms; }
-    animate on-warning { duration: root.harness ? 0ms : 120ms; }
+    animate bg { duration: root.harness || root.reduce-motion ? 0ms : 120ms; }
+    animate surface { duration: root.harness || root.reduce-motion ? 0ms : 120ms; }
+    animate text { duration: root.harness || root.reduce-motion ? 0ms : 120ms; }
+    animate muted { duration: root.harness || root.reduce-motion ? 0ms : 120ms; }
+    animate accent { duration: root.harness || root.reduce-motion ? 0ms : 120ms; }
+    animate on-accent { duration: root.harness || root.reduce-motion ? 0ms : 120ms; }
+    animate line { duration: root.harness || root.reduce-motion ? 0ms : 120ms; }
+    animate danger { duration: root.harness || root.reduce-motion ? 0ms : 120ms; }
+    animate on-danger { duration: root.harness || root.reduce-motion ? 0ms : 120ms; }
+    animate warning { duration: root.harness || root.reduce-motion ? 0ms : 120ms; }
+    animate on-warning { duration: root.harness || root.reduce-motion ? 0ms : 120ms; }
     in property <string> label: "Robin";
     in property <bool> compact: false;
     in property <bool> grid: false;
@@ -1711,6 +1722,8 @@ export component AppWindow inherits Window {
     callback menu-sub2-pick(int);
     // A right click on empty space in the list or grid, at the pointer.
     callback bg-menu(length, length);
+    // The top bar's ⋯: the background menu, under the button.
+    callback overflow-menu();
     // The pointer entered or left a line of the menu (level 0) or its
     // submenu (level 1).
     callback menu-hovered(int, int, bool);
@@ -1770,15 +1783,17 @@ export component AppWindow inherits Window {
     // Expand or collapse the muted "+N more" / "Show fewer" line.
     callback parked-more-expand();
     callback parked-more-collapse();
+    // Close the About dialog.
+    callback about-close();
     forward-focus: keys;
 
-    title: "Robin";
+    title: window-title;
     // The smallest window every view is laid out for (DESIGN §2,
     // Resizing). The harness frame is a theme swatch, not a view.
     min-width: harness ? 0px : 480px;
     min-height: harness ? 0px : 360px;
     default-font-family: "JetBrainsMono Nerd Font";
-    default-font-size: 12px;
+    default-font-size: (12px) * Type.scale;
     background: bg;
 
     property <length> side-row: compact ? 26px : 30px;
@@ -1833,9 +1848,9 @@ export component AppWindow inherits Window {
         padding: 16px;
         spacing: 8px;
         alignment: start;
-        Text { text: "󰋜"; font-size: 14px; color: accent; }
-        Text { text: label; font-size: 18px; font-weight: 700; color: text; }
-        Text { text: "in development"; font-size: 11px; color: muted; }
+        Text { text: "󰋜"; font-size: (14px) * Type.scale; color: accent; }
+        Text { text: label; font-size: (18px) * Type.scale; font-weight: 700; color: text; }
+        Text { text: "in development"; font-size: (11px) * Type.scale; color: muted; }
         Rectangle {
             background: surface;
             height: 30px;
@@ -1844,7 +1859,7 @@ export component AppWindow inherits Window {
             border-color: hairline;
             HorizontalLayout {
                 padding-left: 8px;
-                Text { text: label; font-size: 12px; color: text; vertical-alignment: center; }
+                Text { text: label; font-size: (12px) * Type.scale; color: text; vertical-alignment: center; }
             }
         }
     }
@@ -1863,7 +1878,7 @@ export component AppWindow inherits Window {
                     Text {
                         text: "PINNED";
                         height: 24px;
-                        font-size: 11px;
+                        font-size: (11px) * Type.scale;
                         font-weight: 700;
                         letter-spacing: 1px;
                         color: muted;
@@ -1889,7 +1904,7 @@ export component AppWindow inherits Window {
                     Text {
                         text: "DEVICES";
                         height: 24px;
-                        font-size: 11px;
+                        font-size: (11px) * Type.scale;
                         font-weight: 700;
                         letter-spacing: 1px;
                         color: muted;
@@ -1956,7 +1971,7 @@ export component AppWindow inherits Window {
                     Text {
                         text: "TRASH";
                         height: 24px;
-                        font-size: 11px;
+                        font-size: (11px) * Type.scale;
                         font-weight: 700;
                         letter-spacing: 1px;
                         color: muted;
@@ -2020,7 +2035,7 @@ export component AppWindow inherits Window {
                     height: icon-box;
                     border-radius: 3px;
                     opacity: can-back ? 1 : 0.42;
-                    Text { text: "󰁍"; font-size: 16px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "󰁍"; font-size: (16px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                     TouchArea {
                         enabled: can-back;
                         mouse-cursor: pointer;
@@ -2034,7 +2049,7 @@ export component AppWindow inherits Window {
                     height: icon-box;
                     border-radius: 3px;
                     opacity: can-forward ? 1 : 0.42;
-                    Text { text: "󰁔"; font-size: 16px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "󰁔"; font-size: (16px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                     TouchArea {
                         enabled: can-forward;
                         mouse-cursor: pointer;
@@ -2048,7 +2063,7 @@ export component AppWindow inherits Window {
                     height: icon-box;
                     border-radius: 3px;
                     opacity: can-up ? 1 : 0.42;
-                    Text { text: "󰁝"; font-size: 16px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "󰁝"; font-size: (16px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                     TouchArea {
                         enabled: can-up;
                         mouse-cursor: pointer;
@@ -2069,7 +2084,7 @@ export component AppWindow inherits Window {
                         width: parent.width - 16px;
                         height: parent.height;
                         text: crumbs;
-                        font-size: 12px;
+                        font-size: (12px) * Type.scale;
                         color: muted;
                         vertical-alignment: center;
                         horizontal-alignment: left;
@@ -2080,20 +2095,20 @@ export component AppWindow inherits Window {
                         width: parent.width - 16px;
                         height: parent.height;
                         spacing: 6px;
-                        Text { text: "󰍉"; font-size: 13px; color: muted; vertical-alignment: center; }
-                        Text { text: search-query; font-size: 12px; color: text; vertical-alignment: center; }
+                        Text { text: "󰍉"; font-size: (13px) * Type.scale; color: muted; vertical-alignment: center; }
+                        Text { text: search-query; font-size: (12px) * Type.scale; color: text; vertical-alignment: center; }
                         Text {
                             text: search-scope;
-                            font-size: 11px;
+                            font-size: (11px) * Type.scale;
                             color: muted;
                             vertical-alignment: center;
                             overflow: elide;
                             horizontal-stretch: 1;
                         }
-                        Text { text: search-count; font-size: 11px; color: muted; vertical-alignment: center; }
+                        Text { text: search-count; font-size: (11px) * Type.scale; color: muted; vertical-alignment: center; }
                         Rectangle {
                             width: 18px;
-                            Text { text: "×"; font-size: 14px; color: muted; horizontal-alignment: center; vertical-alignment: center; }
+                            Text { text: "×"; font-size: (14px) * Type.scale; color: muted; horizontal-alignment: center; vertical-alignment: center; }
                             TouchArea { clicked => { root.search-clear(); } }
                         }
                     }
@@ -2102,7 +2117,7 @@ export component AppWindow inherits Window {
                         width: parent.width - 16px;
                         height: parent.height;
                         text: path-text;
-                        font-size: 12px;
+                        font-size: (12px) * Type.scale;
                         color: text;
                         vertical-alignment: center;
                         horizontal-alignment: left;
@@ -2116,7 +2131,7 @@ export component AppWindow inherits Window {
                     height: icon-box;
                     border-radius: 3px;
                     background: overlay == "search" ? accent : transparent;
-                    Text { text: "󰍉"; font-size: 16px; color: overlay == "search" ? surface : text; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "󰍉"; font-size: (16px) * Type.scale; color: overlay == "search" ? surface : text; horizontal-alignment: center; vertical-alignment: center; }
                     TouchArea { clicked => { root.search-open(); } }
                 }
                 Rectangle {
@@ -2133,7 +2148,7 @@ export component AppWindow inherits Window {
                     height: icon-box;
                     border-radius: 3px;
                     background: !grid ? selected : transparent;
-                    Text { text: "󰈚"; font-size: 16px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "󰈚"; font-size: (16px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                     TouchArea { clicked => { root.set-grid(false); } }
                 }
                 Rectangle {
@@ -2143,7 +2158,7 @@ export component AppWindow inherits Window {
                     height: icon-box;
                     border-radius: 3px;
                     background: grid ? selected : transparent;
-                    Text { text: "󰕰"; font-size: 16px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "󰕰"; font-size: (16px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                     TouchArea { clicked => { root.set-grid(true); } }
                 }
                 Rectangle {
@@ -2152,7 +2167,8 @@ export component AppWindow inherits Window {
                     width: icon-box;
                     height: icon-box;
                     border-radius: 3px;
-                    Text { text: "󰇘"; font-size: 16px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "󰇘"; font-size: (16px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { clicked => { root.overflow-menu(); } }
                 }
             }
             Rectangle { height: 1px; background: divider; }
@@ -2181,7 +2197,7 @@ export component AppWindow inherits Window {
                             spacing: 8px;
                             Text {
                                 text: "Items here can be restored to where they were deleted from.";
-                                font-size: 11px;
+                                font-size: (11px) * Type.scale;
                                 color: muted;
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
@@ -2194,7 +2210,7 @@ export component AppWindow inherits Window {
                                 border-width: 1px;
                                 border-color: line;
                                 opacity: trash-can-restore ? 1 : 0.42;
-                                restore-label := Text { text: "Restore"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                                restore-label := Text { text: "Restore"; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                                 TouchArea { enabled: trash-can-restore; clicked => { root.trash-restore(); } }
                             }
                             Rectangle {
@@ -2206,7 +2222,7 @@ export component AppWindow inherits Window {
                                 border-width: 1px;
                                 border-color: danger;
                                 background: empty-touch.has-hover ? danger.with-alpha(0.12) : transparent;
-                                empty-label := Text { text: "Empty Trash"; font-size: 12px; color: danger; horizontal-alignment: center; vertical-alignment: center; }
+                                empty-label := Text { text: "Empty Trash"; font-size: (12px) * Type.scale; color: danger; horizontal-alignment: center; vertical-alignment: center; }
                                 empty-touch := TouchArea { clicked => { root.trash-empty(); } }
                             }
                         }
@@ -2219,10 +2235,10 @@ export component AppWindow inherits Window {
                             padding-left: 16px;
                             padding-right: 16px;
                             spacing: 8px;
-                            Text { text: "󰀦"; font-size: 13px; color: warning; vertical-alignment: center; }
+                            Text { text: "󰀦"; font-size: (13px) * Type.scale; color: warning; vertical-alignment: center; }
                             Text {
                                 text: trash-note;
-                                font-size: 11px;
+                                font-size: (11px) * Type.scale;
                                 color: text;
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
@@ -2332,7 +2348,7 @@ export component AppWindow inherits Window {
                                 y: 0px;
                                 width: Columns.icon-w;
                                 height: parent.height;
-                                font-size: 14px;
+                                font-size: (14px) * Type.scale;
                                 color: row.role == 2 ? danger : row.role == 3 ? warning : row.role == 1 ? accent : row.role == 4 ? muted : text;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
@@ -2344,7 +2360,7 @@ export component AppWindow inherits Window {
                                 opacity: row.hidden ? 0.6 : 1;
                                 for run in marks[i].runs: Text {
                                     text: run.text;
-                                    font-size: 12px;
+                                    font-size: (12px) * Type.scale;
                                     font-weight: row.selected ? 700 : 400;
                                     color: run.hit ? accent : text;
                                     vertical-alignment: center;
@@ -2374,7 +2390,7 @@ export component AppWindow inherits Window {
                                         width: parent.width - 12px;
                                         height: parent.height;
                                         text <=> root.rename-text;
-                                        font-size: 12px;
+                                        font-size: (12px) * Type.scale;
                                         color: text;
                                         selection-background-color: accent.with-alpha(0.45);
                                         selection-foreground-color: text;
@@ -2401,7 +2417,7 @@ export component AppWindow inherits Window {
                                 y: 0px;
                                 width: Columns.name-w(parent.width);
                                 height: parent.height;
-                                font-size: 12px;
+                                font-size: (12px) * Type.scale;
                                 font-weight: row.selected ? 700 : 400;
                                 color: text;
                                 opacity: row.hidden ? 0.6 : 1;
@@ -2415,7 +2431,7 @@ export component AppWindow inherits Window {
                                 y: 0px;
                                 width: Columns.size-w;
                                 height: parent.height;
-                                font-size: 12px;
+                                font-size: (12px) * Type.scale;
                                 color: muted;
                                 horizontal-alignment: right;
                                 vertical-alignment: center;
@@ -2428,7 +2444,7 @@ export component AppWindow inherits Window {
                                 y: 0px;
                                 width: trash-view ? Columns.mod-x(parent.width) - Columns.size-x(parent.width) - 8px : Columns.type-w;
                                 height: parent.height;
-                                font-size: 12px;
+                                font-size: (12px) * Type.scale;
                                 color: muted;
                                 horizontal-alignment: left;
                                 vertical-alignment: center;
@@ -2440,7 +2456,7 @@ export component AppWindow inherits Window {
                                 y: 0px;
                                 width: Columns.mod-w;
                                 height: parent.height;
-                                font-size: 12px;
+                                font-size: (12px) * Type.scale;
                                 color: muted;
                                 horizontal-alignment: left;
                                 vertical-alignment: center;
@@ -2461,7 +2477,7 @@ export component AppWindow inherits Window {
                         background: root.bg;
                         border-width: 1px;
                         border-color: danger;
-                        list-err := Text { x: 8px; width: parent.width - 16px; text: root.rename-error; font-size: 11px; color: danger; vertical-alignment: center; overflow: elide; }
+                        list-err := Text { x: 8px; width: parent.width - 16px; text: root.rename-error; font-size: (11px) * Type.scale; color: danger; vertical-alignment: center; overflow: elide; }
                     }
                     }
                 }
@@ -2606,7 +2622,7 @@ export component AppWindow inherits Window {
                             x: Columns.pad;
                             width: Columns.icon-w;
                             height: parent.height;
-                            font-size: 14px;
+                            font-size: (14px) * Type.scale;
                             color: muted.with-alpha(0.5);
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -2618,7 +2634,7 @@ export component AppWindow inherits Window {
                     width: parent.width;
                     Text {
                         text: state-glyph != "" && (state == "read-only" || state == "phone-waiting" || state == "ejected" || state == "unmounted") ? state-glyph : state == "empty" ? "󰉖" : state == "trash-empty" ? "󰩺" : state == "denied" ? "󰌾" : state == "nosearch" ? "󰍉" : state == "phone-waiting" ? "󰄜" : "󰕓";
-                        font-size: 64px;
+                        font-size: (64px) * Type.scale;
                         color: state == "denied" || state == "ejected" ? warning.with-alpha(0.6) : muted.with-alpha(0.6);
                         horizontal-alignment: center;
                         width: parent.width;
@@ -2626,7 +2642,7 @@ export component AppWindow inherits Window {
                     Rectangle { height: 12px; }
                     Text {
                         text: state == "empty" ? "This folder is empty" : state == "trash-empty" ? "Trash is empty" : state == "denied" ? state-title : state-title;
-                        font-size: 18px;
+                        font-size: (18px) * Type.scale;
                         font-weight: 700;
                         color: text;
                         horizontal-alignment: center;
@@ -2635,7 +2651,7 @@ export component AppWindow inherits Window {
                     Rectangle { height: 6px; }
                     Text {
                         text: state == "empty" ? "Drop files here or press Ctrl+N" : state == "trash-empty" ? "Files you move to the trash wait here until you empty it." : state == "denied" || state == "nosearch" || state == "phone-waiting" || state == "read-only" ? state-note : "";
-                        font-size: 11px;
+                        font-size: (11px) * Type.scale;
                         color: muted;
                         horizontal-alignment: center;
                         wrap: word-wrap;
@@ -2767,7 +2783,7 @@ export component AppWindow inherits Window {
                     y: 0px;
                     width: parent.width - 32px - free-w - toggles-w;
                     height: parent.height;
-                    font-size: 11px;
+                    font-size: (11px) * Type.scale;
                     color: muted;
                     horizontal-alignment: left;
                     vertical-alignment: center;
@@ -2778,7 +2794,7 @@ export component AppWindow inherits Window {
                     x: parent.width - 12px - toggles-w;
                     width: 22px;
                     height: parent.height;
-                    font-size: 12px;
+                    font-size: (12px) * Type.scale;
                     color: hidden-on ? accent : muted;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -2790,7 +2806,7 @@ export component AppWindow inherits Window {
                     y: 0px;
                     width: free-w;
                     height: parent.height;
-                    font-size: 11px;
+                    font-size: (11px) * Type.scale;
                     color: muted;
                     horizontal-alignment: right;
                     vertical-alignment: center;
@@ -2873,7 +2889,7 @@ export component AppWindow inherits Window {
                     y: 0px;
                     width: 18px;
                     height: head-h;
-                    font-size: 14px;
+                    font-size: (14px) * Type.scale;
                     color: tone;
                     vertical-alignment: center;
                 }
@@ -2883,7 +2899,7 @@ export component AppWindow inherits Window {
                     y: 0px;
                     width: parent.width - 42px - acts-w - 24px;
                     height: head-h;
-                    font-size: 13px;
+                    font-size: (13px) * Type.scale;
                     color: text;
                     wrap: word-wrap;
                     overflow: elide;
@@ -2895,7 +2911,7 @@ export component AppWindow inherits Window {
                     y: 0px;
                     width: 96px;
                     height: head-h;
-                    font-size: 12px;
+                    font-size: (12px) * Type.scale;
                     color: accent;
                     horizontal-alignment: right;
                     vertical-alignment: center;
@@ -2916,7 +2932,7 @@ export component AppWindow inherits Window {
                     y: head-h + 12px;
                     width: parent.width - 58px;
                     height: line-h;
-                    font-size: 11px;
+                    font-size: (11px) * Type.scale;
                     color: text;
                     overflow: elide;
                     vertical-alignment: center;
@@ -2967,7 +2983,7 @@ export component AppWindow inherits Window {
                 text: parked-footer;
                 width: 100%;
                 height: 100%;
-                font-size: 11px;
+                font-size: (11px) * Type.scale;
                 color: muted;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -3031,7 +3047,7 @@ export component AppWindow inherits Window {
             y: 0px;
             width: 18px;
             height: head-h;
-            font-size: 14px;
+            font-size: (14px) * Type.scale;
             color: tone;
             vertical-alignment: center;
         }
@@ -3041,7 +3057,7 @@ export component AppWindow inherits Window {
             y: 0px;
             width: parent.width - 42px - parent.acts-w - 24px;
             height: head-h;
-            font-size: 13px;
+            font-size: (13px) * Type.scale;
             color: text;
             wrap: word-wrap;
             overflow: elide;
@@ -3054,7 +3070,7 @@ export component AppWindow inherits Window {
             y: 0px;
             width: self.preferred-width;
             height: head-h;
-            font-size: 12px;
+            font-size: (12px) * Type.scale;
             color: toast-action2-danger ? danger : accent;
             vertical-alignment: center;
             TouchArea {
@@ -3068,7 +3084,7 @@ export component AppWindow inherits Window {
             y: 0px;
             width: toast-action2 == "" ? 96px : self.preferred-width;
             height: head-h;
-            font-size: 12px;
+            font-size: (12px) * Type.scale;
             color: accent;
             horizontal-alignment: right;
             vertical-alignment: center;
@@ -3090,7 +3106,7 @@ export component AppWindow inherits Window {
             width: parent.width - 58px;
             height: line-h;
             text: toast-pin;
-            font-size: 11px;
+            font-size: (11px) * Type.scale;
             color: text;
             overflow: elide;
             vertical-alignment: center;
@@ -3106,7 +3122,7 @@ export component AppWindow inherits Window {
                 for detail in toast-details: Text {
                     text: detail;
                     height: line-h;
-                    font-size: 11px;
+                    font-size: (11px) * Type.scale;
                     color: muted;
                     overflow: elide;
                     vertical-alignment: center;
@@ -3114,7 +3130,7 @@ export component AppWindow inherits Window {
                 if toast-more > 0: Text {
                     text: "+" + toast-more + " more";
                     height: line-h;
-                    font-size: 11px;
+                    font-size: (11px) * Type.scale;
                     color: muted;
                     vertical-alignment: center;
                     TouchArea {
@@ -3148,24 +3164,24 @@ export component AppWindow inherits Window {
                 spacing: 8px;
                 if overlay == "delete": HorizontalLayout {
                     spacing: 8px;
-                    Text { text: "󰀦"; width: 20px; height: 20px; font-size: 20px; color: danger; horizontal-alignment: center; vertical-alignment: center; }
-                    Text { text: "Permanently delete \{confirm-noun}?"; font-size: 13px; font-weight: 700; color: text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: "󰀦"; width: 20px; height: 20px; font-size: (20px) * Type.scale; color: danger; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "Permanently delete \{confirm-noun}?"; font-size: (13px) * Type.scale; font-weight: 700; color: text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                 }
                 if overlay == "trash-no": HorizontalLayout {
                     spacing: 8px;
-                    Text { text: "󰀦"; width: 20px; height: 20px; font-size: 20px; color: warning; horizontal-alignment: center; vertical-alignment: center; }
-                    Text { text: trash-no-title; font-size: 13px; font-weight: 700; color: text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: "󰀦"; width: 20px; height: 20px; font-size: (20px) * Type.scale; color: warning; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: trash-no-title; font-size: (13px) * Type.scale; font-weight: 700; color: text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                 }
                 if overlay == "trash": Text {
                     text: "Move \{confirm-noun} to trash?";
-                    font-size: 13px;
+                    font-size: (13px) * Type.scale;
                     font-weight: 700;
                     color: text;
                     overflow: elide;
                 }
                 Text {
                     text: overlay == "delete" ? "This can't be undone." : overlay == "trash-no" ? trash-no-note : "You can restore them from Trash.";
-                    font-size: 12px;
+                    font-size: (12px) * Type.scale;
                     color: muted;
                     overflow: elide;
                 }
@@ -3173,7 +3189,7 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     min-height: 0px;
                     viewport-height: names-text.preferred-height;
-                    names-text := Text { text: confirm-names; font-size: 11px; color: muted; width: parent.width; overflow: elide; }
+                    names-text := Text { text: confirm-names; font-size: (11px) * Type.scale; color: muted; width: parent.width; overflow: elide; }
                 }
                 if overlay == "trash": HorizontalLayout {
                     spacing: 8px;
@@ -3187,9 +3203,9 @@ export component AppWindow inherits Window {
                         border-color: dialog-focus == 2 ? accent : line;
                         border-width: dialog-focus == 2 ? 2px : 1px;
                         background: trash-dont-ask ? accent : transparent;
-                        if trash-dont-ask: Text { text: "󰄬"; font-size: 12px; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
+                        if trash-dont-ask: Text { text: "󰄬"; font-size: (12px) * Type.scale; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
                     }
-                    Text { text: "Don't ask again"; font-size: 12px; color: text; vertical-alignment: center; }
+                    Text { text: "Don't ask again"; font-size: (12px) * Type.scale; color: text; vertical-alignment: center; }
                 }
                 HorizontalLayout {
                     alignment: end;
@@ -3200,7 +3216,7 @@ export component AppWindow inherits Window {
                         border-radius: 6px;
                         border-width: dialog-focus == 0 ? 2px : 1px;
                         border-color: dialog-focus == 0 ? accent : line;
-                        Text { text: "Cancel"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: "Cancel"; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                         TouchArea { clicked => { root.dialog-button(0); } }
                     }
                     Rectangle {
@@ -3215,7 +3231,7 @@ export component AppWindow inherits Window {
                         TouchArea { clicked => { root.dialog-button(1); } }
                         confirm-label := Text {
                             text: overlay == "delete" || overlay == "trash-no" ? "Delete permanently" : "Move to Trash";
-                            font-size: 12px;
+                            font-size: (12px) * Type.scale;
                             color: overlay == "delete" || overlay == "trash-no" ? on-danger : on-accent;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -3247,10 +3263,10 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 padding: 20px;
                 spacing: 8px;
-                Text { text: refusal-title; font-size: 13px; font-weight: 700; color: text; wrap: word-wrap; }
+                Text { text: refusal-title; font-size: (13px) * Type.scale; font-weight: 700; color: text; wrap: word-wrap; }
                 Text {
                     text: refusal-body != "" ? refusal-body : refusal-can-copy ? refusal-lines-items > 1 ? "Robin can copy them there instead and leave the originals where they are." : "Robin can copy it there instead and leave the original where it is." : "Nothing was moved.";
-                    font-size: 12px;
+                    font-size: (12px) * Type.scale;
                     color: muted;
                     wrap: word-wrap;
                 }
@@ -3261,8 +3277,8 @@ export component AppWindow inherits Window {
                     viewport-height: list-h;
                     VerticalLayout {
                         for line in refusal-lines: VerticalLayout {
-                            Text { text: line.path; font-size: 11px; font-weight: line.head ? 700 : 400; color: line.head ? text : muted; height: 18px; overflow: elide; x: line.head ? 0px : 12px; }
-                            if line.note != "": Text { text: line.note; font-size: 11px; color: text; height: 18px; overflow: elide; x: line.head ? 12px : 24px; }
+                            Text { text: line.path; font-size: (11px) * Type.scale; font-weight: line.head ? 700 : 400; color: line.head ? text : muted; height: 18px; overflow: elide; x: line.head ? 0px : 12px; }
+                            if line.note != "": Text { text: line.note; font-size: (11px) * Type.scale; color: text; height: 18px; overflow: elide; x: line.head ? 12px : 24px; }
                         }
                     }
                 }
@@ -3275,7 +3291,7 @@ export component AppWindow inherits Window {
                         border-radius: 6px;
                         border-width: dialog-focus == 0 ? 2px : 1px;
                         border-color: dialog-focus == 0 ? accent : line;
-                        Text { text: refusal-dismiss; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: refusal-dismiss; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                         TouchArea { clicked => { root.dialog-button(0); } }
                     }
                     // Default button: filled, with the focus ring.
@@ -3287,7 +3303,7 @@ export component AppWindow inherits Window {
                         border-width: dialog-focus == 1 ? 2px : 0px;
                         border-color: text;
                         TouchArea { clicked => { root.dialog-button(1); } }
-                        Text { text: "Copy instead"; font-size: 12px; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: "Copy instead"; font-size: (12px) * Type.scale; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
                     }
                 }
             }
@@ -3371,7 +3387,7 @@ export component AppWindow inherits Window {
             background: bg;
             border-width: 1px;
             border-color: hairline;
-            file-tip-text := Text { x: 8px; width: parent.width - 16px; text: file-menu-items[tip-line].tip; font-size: 11px; color: text; vertical-alignment: center; overflow: elide; }
+            file-tip-text := Text { x: 8px; width: parent.width - 16px; text: file-menu-items[tip-line].tip; font-size: (11px) * Type.scale; color: text; vertical-alignment: center; overflow: elide; }
         }
     }
 
@@ -3397,8 +3413,8 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     height: 22px;
-                    Text { text: props-glyph; width: 20px; font-size: 16px; color: muted; vertical-alignment: center; horizontal-alignment: center; }
-                    Text { text: props-title; font-size: 13px; font-weight: 700; color: text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: props-glyph; width: 20px; font-size: (16px) * Type.scale; color: muted; vertical-alignment: center; horizontal-alignment: center; }
+                    Text { text: props-title; font-size: (13px) * Type.scale; font-weight: 700; color: text; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                 }
                 Flickable {
                     vertical-stretch: 1;
@@ -3413,13 +3429,13 @@ export component AppWindow inherits Window {
                             border-width: root.dialog-focus == 1 && fact.tip != "" ? 2px : 0px;
                             border-color: accent;
                             property <length> suffix-w: fact.suffix == "" ? 0px : fact-suffix.preferred-width + 8px;
-                            Text { text: fact.key; x: 0px; width: 96px; height: parent.height; font-size: 12px; color: muted; vertical-alignment: center; }
+                            Text { text: fact.key; x: 0px; width: 96px; height: parent.height; font-size: (12px) * Type.scale; color: muted; vertical-alignment: center; }
                             fact-value := Text {
                                 text: fact.value;
                                 x: 104px;
                                 width: parent.width - 104px - suffix-w;
                                 height: parent.height;
-                                font-size: 12px;
+                                font-size: (12px) * Type.scale;
                                 color: fact.dim ? root.muted : root.text;
                                 vertical-alignment: center;
                                 overflow: elide;
@@ -3428,7 +3444,7 @@ export component AppWindow inherits Window {
                                 text: fact.suffix;
                                 x: fact-value.x + fact-value.preferred-width + 8px;
                                 height: parent.height;
-                                font-size: 12px;
+                                font-size: (12px) * Type.scale;
                                 color: muted;
                                 vertical-alignment: center;
                                 visible: fact.suffix != "";
@@ -3454,7 +3470,7 @@ export component AppWindow inherits Window {
                         background: accent;
                         border-width: dialog-focus == 0 ? 2px : 0px;
                         border-color: text;
-                        Text { text: "Close"; font-size: 12px; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { text: "Close"; font-size: (12px) * Type.scale; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
                         TouchArea { clicked => { root.dialog-button(0); } }
                     }
                 }
@@ -3473,7 +3489,7 @@ export component AppWindow inherits Window {
             border-color: hairline;
             props-tip-text := Text {
                 x: 8px; y: 5px; width: parent.width - 16px;
-                text: tip; font-size: 11px; color: text; wrap: word-wrap;
+                text: tip; font-size: (11px) * Type.scale; color: text; wrap: word-wrap;
             }
         }
     }
@@ -3560,9 +3576,9 @@ export component AppWindow inherits Window {
                     }
                     return reject;
                 }
-            Text { text: "󰌾"; x: 20px; y: 18px; width: 18px; height: 22px; font-size: 16px; color: muted; vertical-alignment: center; }
-            Text { text: "Unlock " + unlock-name; x: 46px; y: 18px; width: parent.width - 66px; height: 22px; font-size: 13px; font-weight: 700; color: text; overflow: elide; vertical-alignment: center; }
-            Text { text: unlock-name + " is encrypted. Enter its passphrase to open it."; x: 20px; y: 46px; width: parent.width - 40px; height: 18px; font-size: 11px; color: muted; overflow: elide; vertical-alignment: center; }
+            Text { text: "󰌾"; x: 20px; y: 18px; width: 18px; height: 22px; font-size: (16px) * Type.scale; color: muted; vertical-alignment: center; }
+            Text { text: "Unlock " + unlock-name; x: 46px; y: 18px; width: parent.width - 66px; height: 22px; font-size: (13px) * Type.scale; font-weight: 700; color: text; overflow: elide; vertical-alignment: center; }
+            Text { text: unlock-name + " is encrypted. Enter its passphrase to open it."; x: 20px; y: 46px; width: parent.width - 40px; height: 18px; font-size: (11px) * Type.scale; color: muted; overflow: elide; vertical-alignment: center; }
             Rectangle {
                 x: 20px;
                 y: 74px;
@@ -3614,7 +3630,7 @@ export component AppWindow inherits Window {
                         // is in it, masked or shown.
                         accessible-label: "Passphrase";
                         accessible-value: "";
-                        font-size: 12px;
+                        font-size: (12px) * Type.scale;
                         color: text;
                         selection-background-color: accent.with-alpha(0.45);
                         selection-foreground-color: text;
@@ -3643,7 +3659,7 @@ export component AppWindow inherits Window {
                         text: "Passphrase";
                         width: parent.width;
                         height: parent.height;
-                        font-size: 12px;
+                        font-size: (12px) * Type.scale;
                         color: muted;
                         vertical-alignment: center;
                     }
@@ -3655,7 +3671,7 @@ export component AppWindow inherits Window {
                     width: 32px;
                     height: parent.height;
                     text: root.unlock-shown ? "󰈉" : "󰈈";
-                    font-size: 15px;
+                    font-size: (15px) * Type.scale;
                     color: unlock-eye.has-hover ? root.text : root.muted;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -3690,7 +3706,7 @@ export component AppWindow inherits Window {
                 y: 116px;
                 width: parent.width - 40px;
                 height: max(18px, self.preferred-height);
-                font-size: 11px;
+                font-size: (11px) * Type.scale;
                 color: danger;
                 wrap: word-wrap;
                 vertical-alignment: center;
@@ -3808,7 +3824,7 @@ export component AppWindow inherits Window {
                     return reject;
                 }
             TouchArea { }
-            Text { text: root.ow-title; x: 20px; y: 18px; width: parent.width - 40px; height: 22px; font-size: 13px; font-weight: 700; color: text; overflow: elide; vertical-alignment: center; }
+            Text { text: root.ow-title; x: 20px; y: 18px; width: parent.width - 40px; height: 22px; font-size: (13px) * Type.scale; font-weight: 700; color: text; overflow: elide; vertical-alignment: center; }
             Rectangle {
                 x: 20px;
                 y: 52px;
@@ -3828,7 +3844,7 @@ export component AppWindow inherits Window {
                     height: parent.height;
                     text: root.ow-query;
                     accessible-label: "Search apps";
-                    font-size: 12px;
+                    font-size: (12px) * Type.scale;
                     color: text;
                     selection-background-color: accent.with-alpha(0.45);
                     selection-foreground-color: text;
@@ -3848,7 +3864,7 @@ export component AppWindow inherits Window {
                     width: parent.width - 20px;
                     height: parent.height;
                     text: "Search apps";
-                    font-size: 12px;
+                    font-size: (12px) * Type.scale;
                     color: muted;
                     vertical-alignment: center;
                 }
@@ -3878,7 +3894,7 @@ export component AppWindow inherits Window {
                             width: parent.width - 16px;
                             height: 14px;
                             text: r.name;
-                            font-size: 11px;
+                            font-size: (11px) * Type.scale;
                             font-weight: 700;
                             letter-spacing: 1px;
                             color: muted;
@@ -3904,7 +3920,7 @@ export component AppWindow inherits Window {
                                 width: 20px;
                                 height: 20px;
                                 text: "󰀻";
-                                font-size: 16px;
+                                font-size: (16px) * Type.scale;
                                 color: muted;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
@@ -3916,7 +3932,7 @@ export component AppWindow inherits Window {
                                 spacing: 8px;
                                 Text {
                                     text: r.name;
-                                    font-size: 12px;
+                                    font-size: (12px) * Type.scale;
                                     color: text;
                                     vertical-alignment: center;
                                     overflow: elide;
@@ -3924,7 +3940,7 @@ export component AppWindow inherits Window {
                                 }
                                 Text {
                                     text: r.generic;
-                                    font-size: 11px;
+                                    font-size: (11px) * Type.scale;
                                     color: muted;
                                     vertical-alignment: center;
                                     overflow: elide;
@@ -3932,7 +3948,7 @@ export component AppWindow inherits Window {
                                 }
                                 if r.tag != "": Text {
                                     text: r.tag;
-                                    font-size: 11px;
+                                    font-size: (11px) * Type.scale;
                                     color: muted;
                                     vertical-alignment: center;
                                     horizontal-stretch: 0;
@@ -3951,7 +3967,7 @@ export component AppWindow inherits Window {
                     width: parent.width;
                     height: ow-list.height;
                     text: root.ow-empty;
-                    font-size: 12px;
+                    font-size: (12px) * Type.scale;
                     color: muted;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -3972,7 +3988,7 @@ export component AppWindow inherits Window {
                 x: 0px;
                 y: 0px;
                 text: root.ow-always-label;
-                font-size: 12px;
+                font-size: (12px) * Type.scale;
                 opacity: 0;
             }
             ow-foot-bg := Rectangle {
@@ -4066,7 +4082,7 @@ export component AppWindow inherits Window {
                 y: 16px;
                 width: parent.width - 40px;
                 height: 22px;
-                font-size: 13px;
+                font-size: (13px) * Type.scale;
                 font-weight: 700;
                 color: text;
                 overflow: elide;
@@ -4078,7 +4094,7 @@ export component AppWindow inherits Window {
                 y: 38px;
                 width: parent.width - 40px;
                 height: 16px;
-                font-size: 11px;
+                font-size: (11px) * Type.scale;
                 color: muted;
                 overflow: elide;
             }
@@ -4088,7 +4104,7 @@ export component AppWindow inherits Window {
                 y: 202px + ry;
                 width: parent.width - 32px;
                 height: 16px;
-                font-size: 11px;
+                font-size: (11px) * Type.scale;
                 color: muted;
                 overflow: elide;
             }
@@ -4100,7 +4116,7 @@ export component AppWindow inherits Window {
                 border-radius: 6px;
                 border-width: 1px;
                 border-color: hairline;
-                Text { text: conflict-name; x: 8px; y: 6px; width: parent.width - 16px; height: 16px; font-size: 11px; color: text; overflow: elide; }
+                Text { text: conflict-name; x: 8px; y: 6px; width: parent.width - 16px; height: 16px; font-size: (11px) * Type.scale; color: text; overflow: elide; }
                 if !live: Image {
                     x: 8px;
                     y: 26px;
@@ -4109,15 +4125,15 @@ export component AppWindow inherits Window {
                     source: @image-url("../assets/thumbs/dune-sunset-0412.jpg");
                     image-fit: cover;
                 }
-                if live: Text { text: conflict-existing-folder ? "󰉋" : "󰈔"; x: 8px; y: 26px; width: 64px; height: 64px; font-size: 40px; color: muted; horizontal-alignment: center; vertical-alignment: center; }
+                if live: Text { text: conflict-existing-folder ? "󰉋" : "󰈔"; x: 8px; y: 26px; width: 64px; height: 64px; font-size: (40px) * Type.scale; color: muted; horizontal-alignment: center; vertical-alignment: center; }
                 if conflict-existing-badge != "": Rectangle { x: 8px; y: 94px; width: 52px; height: 14px; border-radius: 2px; background: accent; }
-                if conflict-existing-badge != "": Text { text: conflict-existing-badge; x: 8px; y: 94px; width: 52px; height: 14px; font-size: 9px; font-weight: 700; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
+                if conflict-existing-badge != "": Text { text: conflict-existing-badge; x: 8px; y: 94px; width: 52px; height: 14px; font-size: (9px) * Type.scale; font-weight: 700; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
                 if conflict-existing-badge2 != "": Rectangle { x: 64px; y: 94px; width: 52px; height: 14px; border-radius: 2px; background: accent; }
-                if conflict-existing-badge2 != "": Text { text: conflict-existing-badge2; x: 64px; y: 94px; width: 52px; height: 14px; font-size: 9px; font-weight: 700; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
-                Text { text: conflict-existing-size; x: 80px; y: 28px; width: parent.width - 88px; height: 16px; font-size: 11px; color: muted; overflow: elide; }
-                Text { text: conflict-existing-date; x: 80px; y: 46px; width: parent.width - 88px; height: 16px; font-size: 11px; color: muted; overflow: elide; }
-                Text { text: conflict-kind; x: 80px; y: 64px; width: parent.width - 88px; height: 16px; font-size: 11px; color: muted; overflow: elide; }
-                Text { text: "Existing"; x: 8px; y: 116px; width: parent.width - 16px; height: 16px; font-size: 11px; color: muted; }
+                if conflict-existing-badge2 != "": Text { text: conflict-existing-badge2; x: 64px; y: 94px; width: 52px; height: 14px; font-size: (9px) * Type.scale; font-weight: 700; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: conflict-existing-size; x: 80px; y: 28px; width: parent.width - 88px; height: 16px; font-size: (11px) * Type.scale; color: muted; overflow: elide; }
+                Text { text: conflict-existing-date; x: 80px; y: 46px; width: parent.width - 88px; height: 16px; font-size: (11px) * Type.scale; color: muted; overflow: elide; }
+                Text { text: conflict-kind; x: 80px; y: 64px; width: parent.width - 88px; height: 16px; font-size: (11px) * Type.scale; color: muted; overflow: elide; }
+                Text { text: "Existing"; x: 8px; y: 116px; width: parent.width - 16px; height: 16px; font-size: (11px) * Type.scale; color: muted; }
             }
             Rectangle {
                 x: 32px + card-w;
@@ -4127,7 +4143,7 @@ export component AppWindow inherits Window {
                 border-radius: 6px;
                 border-width: 1px;
                 border-color: hairline;
-                Text { text: conflict-name; x: 8px; y: 6px; width: parent.width - 16px; height: 16px; font-size: 11px; color: text; overflow: elide; }
+                Text { text: conflict-name; x: 8px; y: 6px; width: parent.width - 16px; height: 16px; font-size: (11px) * Type.scale; color: text; overflow: elide; }
                 if !live: Image {
                     x: 8px;
                     y: 26px;
@@ -4136,15 +4152,15 @@ export component AppWindow inherits Window {
                     source: @image-url("../assets/thumbs/dune-sunset-0413.jpg");
                     image-fit: cover;
                 }
-                if live: Text { text: conflict-incoming-folder ? "󰉋" : "󰈔"; x: 8px; y: 26px; width: 64px; height: 64px; font-size: 40px; color: muted; horizontal-alignment: center; vertical-alignment: center; }
+                if live: Text { text: conflict-incoming-folder ? "󰉋" : "󰈔"; x: 8px; y: 26px; width: 64px; height: 64px; font-size: (40px) * Type.scale; color: muted; horizontal-alignment: center; vertical-alignment: center; }
                 if conflict-incoming-badge != "": Rectangle { x: 8px; y: 94px; width: 52px; height: 14px; border-radius: 2px; background: accent; }
-                if conflict-incoming-badge != "": Text { text: conflict-incoming-badge; x: 8px; y: 94px; width: 52px; height: 14px; font-size: 9px; font-weight: 700; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
+                if conflict-incoming-badge != "": Text { text: conflict-incoming-badge; x: 8px; y: 94px; width: 52px; height: 14px; font-size: (9px) * Type.scale; font-weight: 700; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
                 if conflict-incoming-badge2 != "": Rectangle { x: 64px; y: 94px; width: 52px; height: 14px; border-radius: 2px; background: accent; }
-                if conflict-incoming-badge2 != "": Text { text: conflict-incoming-badge2; x: 64px; y: 94px; width: 52px; height: 14px; font-size: 9px; font-weight: 700; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
-                Text { text: conflict-incoming-size; x: 80px; y: 28px; width: parent.width - 88px; height: 16px; font-size: 11px; color: muted; overflow: elide; }
-                Text { text: conflict-incoming-date; x: 80px; y: 46px; width: parent.width - 88px; height: 16px; font-size: 11px; color: muted; overflow: elide; }
-                Text { text: conflict-incoming-kind; x: 80px; y: 64px; width: parent.width - 88px; height: 16px; font-size: 11px; color: muted; overflow: elide; }
-                Text { text: "Incoming"; x: 8px; y: 116px; width: parent.width - 16px; height: 16px; font-size: 11px; color: muted; }
+                if conflict-incoming-badge2 != "": Text { text: conflict-incoming-badge2; x: 64px; y: 94px; width: 52px; height: 14px; font-size: (9px) * Type.scale; font-weight: 700; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: conflict-incoming-size; x: 80px; y: 28px; width: parent.width - 88px; height: 16px; font-size: (11px) * Type.scale; color: muted; overflow: elide; }
+                Text { text: conflict-incoming-date; x: 80px; y: 46px; width: parent.width - 88px; height: 16px; font-size: (11px) * Type.scale; color: muted; overflow: elide; }
+                Text { text: conflict-incoming-kind; x: 80px; y: 64px; width: parent.width - 88px; height: 16px; font-size: (11px) * Type.scale; color: muted; overflow: elide; }
+                Text { text: "Incoming"; x: 8px; y: 116px; width: parent.width - 16px; height: 16px; font-size: (11px) * Type.scale; color: muted; }
             }
             Text {
                 text: conflict-hint;
@@ -4152,7 +4168,7 @@ export component AppWindow inherits Window {
                 y: 202px + cy;
                 width: parent.width - 32px;
                 height: 16px;
-                font-size: 11px;
+                font-size: (11px) * Type.scale;
                 color: muted;
                 overflow: elide;
             }
@@ -4164,7 +4180,7 @@ export component AppWindow inherits Window {
                 y: 220px + cy;
                 width: parent.width - 32px;
                 height: 16px;
-                font-size: 11px;
+                font-size: (11px) * Type.scale;
                 color: muted;
                 overflow: elide;
             }
@@ -4184,7 +4200,7 @@ export component AppWindow inherits Window {
                 y: 244px + cy;
                 width: 14px;
                 height: 16px;
-                font-size: 12px;
+                font-size: (12px) * Type.scale;
                 color: on-accent;
                 horizontal-alignment: center;
             }
@@ -4194,7 +4210,7 @@ export component AppWindow inherits Window {
                 y: 244px + cy;
                 width: min(330px, parent.width - 52px);
                 height: 18px;
-                font-size: 12px;
+                font-size: (12px) * Type.scale;
                 color: text;
                 vertical-alignment: center;
                 overflow: elide;
@@ -4208,7 +4224,7 @@ export component AppWindow inherits Window {
                 border-radius: 6px;
                 border-width: f == 0 ? 2px : 1px;
                 border-color: f == 0 ? accent : line;
-                Text { text: "Cancel"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: "Cancel"; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                 TouchArea { clicked => { root.dialog-button(0); } }
             }
             Rectangle {
@@ -4219,7 +4235,7 @@ export component AppWindow inherits Window {
                 border-radius: 6px;
                 border-width: f == 1 ? 2px : 1px;
                 border-color: f == 1 ? accent : line;
-                Text { text: "Skip"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: "Skip"; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                 TouchArea { clicked => { root.dialog-button(1); } }
             }
             Rectangle {
@@ -4230,7 +4246,7 @@ export component AppWindow inherits Window {
                 border-radius: 6px;
                 border-width: f == 2 ? 2px : 1px;
                 border-color: f == 2 ? accent : line;
-                Text { text: "Keep both"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: "Keep both"; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                 TouchArea { clicked => { root.dialog-button(2); } }
             }
             Rectangle {
@@ -4244,7 +4260,7 @@ export component AppWindow inherits Window {
                 opacity: conflict-replace-enabled ? 1 : 0.42;
                 border-width: f == 3 ? 2px : 0px;
                 border-color: text;
-                Text { text: conflict-replace-label; font-size: 12px; color: conflict-replace-warn ? on-warning : on-accent; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: conflict-replace-label; font-size: (12px) * Type.scale; color: conflict-replace-warn ? on-warning : on-accent; horizontal-alignment: center; vertical-alignment: center; }
                 TouchArea { enabled: conflict-replace-enabled; clicked => { root.dialog-button(3); } }
             }
         }
@@ -4345,7 +4361,7 @@ export component AppWindow inherits Window {
                 alignment: center;
                 Text {
                     text: "󰔟";
-                    font-size: 22px;
+                    font-size: (22px) * Type.scale;
                     color: muted;
                     horizontal-alignment: center;
                     transform-rotation: mod(animation-tick() / 1ms, 1000) / 1000 * 360deg;
@@ -4353,7 +4369,7 @@ export component AppWindow inherits Window {
             }
             Text {
                 text: "Loading…";
-                font-size: 11px;
+                font-size: (11px) * Type.scale;
                 color: muted;
                 horizontal-alignment: center;
             }
@@ -4363,8 +4379,8 @@ export component AppWindow inherits Window {
             width: open-w;
             alignment: center;
             spacing: 12px;
-            Text { text: "󰎆"; font-size: 72px; color: muted; horizontal-alignment: center; }
-            Text { text: view-name; font-size: 13px; color: text; horizontal-alignment: center; overflow: elide; }
+            Text { text: "󰎆"; font-size: (72px) * Type.scale; color: muted; horizontal-alignment: center; }
+            Text { text: view-name; font-size: (13px) * Type.scale; color: text; horizontal-alignment: center; overflow: elide; }
         }
         if view-fail-title != "" && view-note == "": VerticalLayout {
             x: 0px;
@@ -4373,14 +4389,14 @@ export component AppWindow inherits Window {
             spacing: 0px;
             HorizontalLayout {
                 alignment: center;
-                Text { text: "󰈟"; font-size: 48px; color: muted; horizontal-alignment: center; }
+                Text { text: "󰈟"; font-size: (48px) * Type.scale; color: muted; horizontal-alignment: center; }
             }
             Rectangle { height: 12px; }
-            Text { text: view-fail-title; font-size: 13px; font-weight: 700; color: text; horizontal-alignment: center; wrap: word-wrap; }
+            Text { text: view-fail-title; font-size: (13px) * Type.scale; font-weight: 700; color: text; horizontal-alignment: center; wrap: word-wrap; }
             Rectangle { height: 6px; }
             HorizontalLayout {
                 alignment: center;
-                Text { text: view-fail-reason; font-size: 11px; color: muted; horizontal-alignment: center; wrap: word-wrap; width: min(440px, open-w - 48px); }
+                Text { text: view-fail-reason; font-size: (11px) * Type.scale; color: muted; horizontal-alignment: center; wrap: word-wrap; width: min(440px, open-w - 48px); }
             }
             Rectangle { height: 16px; }
             HorizontalLayout {
@@ -4392,7 +4408,7 @@ export component AppWindow inherits Window {
                     background: fail-touch.has-hover ? hover : surface;
                     border-width: 1px;
                     border-color: hairline;
-                    Text { text: "Open with…"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "Open with…"; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                     fail-touch := TouchArea { mouse-cursor: pointer; clicked => { root.view-choose-app(); } }
                 }
             }
@@ -4402,8 +4418,8 @@ export component AppWindow inherits Window {
             width: open-w;
             alignment: center;
             spacing: 10px;
-            Text { text: view-audio ? "󰎆" : view-video ? "󰕧" : "󰈟"; font-size: 40px; color: muted; horizontal-alignment: center; }
-            Text { text: view-note; font-size: 13px; color: muted; horizontal-alignment: center; }
+            Text { text: view-audio ? "󰎆" : view-video ? "󰕧" : "󰈟"; font-size: (40px) * Type.scale; color: muted; horizontal-alignment: center; }
+            Text { text: view-note; font-size: (13px) * Type.scale; color: muted; horizontal-alignment: center; }
             HorizontalLayout {
                 alignment: center;
                 // Secondary: playing in Robin is the main path, this is
@@ -4415,7 +4431,7 @@ export component AppWindow inherits Window {
                     background: ext-touch.has-hover ? hover : surface;
                     border-width: 1px;
                     border-color: hairline;
-                    Text { text: "Open in default player"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "Open in default player"; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                     ext-touch := TouchArea { mouse-cursor: pointer; clicked => { root.view-external(); } }
                 }
             }
@@ -4434,24 +4450,24 @@ export component AppWindow inherits Window {
                 padding-right: 12px;
                 spacing: 12px;
                 Text {
-                    text: "󰁍"; font-size: 16px; color: text; vertical-alignment: center;
+                    text: "󰁍"; font-size: (16px) * Type.scale; color: text; vertical-alignment: center;
                     TouchArea { clicked => { root.view-close(); } }
                 }
-                Text { text: view-name; font-size: 13px; font-weight: 700; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                Text { text: view-counter; font-size: 11px; color: muted; vertical-alignment: center; }
+                Text { text: view-name; font-size: (13px) * Type.scale; font-weight: 700; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                Text { text: view-counter; font-size: (11px) * Type.scale; color: muted; vertical-alignment: center; }
                 // Open with: the desktop's default player, secondary to
                 // playing here; also the way out of a still that didn't decode.
                 if view-playing || view-fail-title != "": Text {
-                    text: "󰏌"; font-size: 16px; width: 20px; color: open-touch.has-hover ? accent : text; vertical-alignment: center;
+                    text: "󰏌"; font-size: (16px) * Type.scale; width: 20px; color: open-touch.has-hover ? accent : text; vertical-alignment: center;
                     open-touch := TouchArea { mouse-cursor: pointer; clicked => { root.view-external(); } }
                 }
                 Text {
-                    text: "󰋽"; font-size: 16px; width: 20px; color: view-info ? accent : text; vertical-alignment: center;
+                    text: "󰋽"; font-size: (16px) * Type.scale; width: 20px; color: view-info ? accent : text; vertical-alignment: center;
                     TouchArea { clicked => { root.view-key("i"); } }
                 }
                 // Slideshow, from this still (S).
                 if !view-playing: Text {
-                    text: "󰐊"; font-size: 16px; width: 20px; color: show-touch.has-hover ? accent : text; vertical-alignment: center;
+                    text: "󰐊"; font-size: (16px) * Type.scale; width: 20px; color: show-touch.has-hover ? accent : text; vertical-alignment: center;
                     show-touch := TouchArea { mouse-cursor: pointer; clicked => { root.view-key("s"); } }
                 }
             }
@@ -4493,7 +4509,7 @@ export component AppWindow inherits Window {
                 alignment: center;
                 spacing: parent.width < 300px ? 10px : 18px;
                 for k in [{g: "󰁍", k: "h"}, {g: "−", k: "-"}, {g: "fit", k: "0"}, {g: "1:1", k: "1"}, {g: "+", k: "+"}, {g: "󰑙", k: "r"}, {g: "󰁔", k: "l"}]: Text {
-                    text: k.g; font-size: 14px; color: text; vertical-alignment: center;
+                    text: k.g; font-size: (14px) * Type.scale; color: text; vertical-alignment: center;
                     TouchArea { clicked => { root.view-key(k.k); } }
                 }
             }
@@ -4514,14 +4530,14 @@ export component AppWindow inherits Window {
             property <length> track-w: max(40px, self.width - track-x - 196px);
             property <bool> lifted: scrub.has-hover || scrub.pressed;
             property <length> track-h: lifted ? 5px : 3px;
-            animate track-h { duration: 100ms; easing: ease-out; }
+            animate track-h { duration: root.reduce-motion ? 0ms : 100ms; easing: ease-out; }
             property <bool> vol-open: false;
             Text {
                 text: view-paused ? "󰐊" : "󰏤";
                 x: 12px;
                 width: 20px;
                 height: parent.height;
-                font-size: 16px;
+                font-size: (16px) * Type.scale;
                 color: text;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -4532,7 +4548,7 @@ export component AppWindow inherits Window {
                 x: 40px;
                 width: 108px;
                 height: parent.height;
-                font-size: 11px;
+                font-size: (11px) * Type.scale;
                 color: muted;
                 vertical-alignment: center;
             }
@@ -4590,7 +4606,7 @@ export component AppWindow inherits Window {
                 border-color: hairline;
                 Text {
                     text: (view-duration >= 3600 ? h + ":" + (m < 10 ? "0" : "") + m : (h * 60 + m < 10 ? "0" : "") + (h * 60 + m)) + ":" + (sec < 10 ? "0" : "") + sec;
-                    font-size: 11px;
+                    font-size: (11px) * Type.scale;
                     color: text;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -4601,7 +4617,7 @@ export component AppWindow inherits Window {
                 x: parent.width - 184px;
                 width: 24px;
                 height: parent.height;
-                font-size: 16px;
+                font-size: (16px) * Type.scale;
                 color: vol-open ? accent : text;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -4658,7 +4674,7 @@ export component AppWindow inherits Window {
                 height: 22px;
                 border-radius: 4px;
                 background: speed-touch.has-hover ? hover : transparent;
-                Text { text: view-speed; font-size: 11px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: view-speed; font-size: (11px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                 speed-touch := TouchArea { mouse-cursor: pointer; clicked => { root.view-transport("speed", 0); } }
             }
             Text {
@@ -4666,7 +4682,7 @@ export component AppWindow inherits Window {
                 x: parent.width - 100px;
                 width: 24px;
                 height: parent.height;
-                font-size: 16px;
+                font-size: (16px) * Type.scale;
                 color: view-loop ? accent : text;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -4677,7 +4693,7 @@ export component AppWindow inherits Window {
                 x: parent.width - 68px;
                 width: 24px;
                 height: parent.height;
-                font-size: 16px;
+                font-size: (16px) * Type.scale;
                 color: view-subs ? accent : text;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -4688,7 +4704,7 @@ export component AppWindow inherits Window {
                 x: parent.width - 36px;
                 width: 24px;
                 height: parent.height;
-                font-size: 16px;
+                font-size: (16px) * Type.scale;
                 color: text;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -4705,14 +4721,14 @@ export component AppWindow inherits Window {
             border-radius: 10px;
             border-width: 1px;
             border-color: hairline;
-            Text { text: "󰋽"; x: 14px; width: 18px; height: parent.height; font-size: 14px; color: accent; vertical-alignment: center; }
-            Text { text: view-resume; x: 38px; width: parent.width - 38px - 104px; height: parent.height; font-size: 13px; color: text; overflow: elide; vertical-alignment: center; }
+            Text { text: "󰋽"; x: 14px; width: 18px; height: parent.height; font-size: (14px) * Type.scale; color: accent; vertical-alignment: center; }
+            Text { text: view-resume; x: 38px; width: parent.width - 38px - 104px; height: parent.height; font-size: (13px) * Type.scale; color: text; overflow: elide; vertical-alignment: center; }
             Text {
                 text: "Resume";
                 x: parent.width - 100px;
                 width: 60px;
                 height: parent.height;
-                font-size: 12px;
+                font-size: (12px) * Type.scale;
                 color: accent;
                 horizontal-alignment: right;
                 vertical-alignment: center;
@@ -4723,7 +4739,7 @@ export component AppWindow inherits Window {
                 x: parent.width - 30px;
                 width: 18px;
                 height: parent.height;
-                font-size: 14px;
+                font-size: (14px) * Type.scale;
                 color: muted;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -4741,7 +4757,7 @@ export component AppWindow inherits Window {
             border-radius: 8px;
             border-width: 1px;
             border-color: hairline;
-            Text { text: view-zoom; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+            Text { text: view-zoom; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
         }
         // At 200% and up, a 120×80 minimap bottom-right: the whole picture
         // with the part on screen outlined in accent (DESIGN §5).
@@ -4925,9 +4941,9 @@ export component AppWindow inherits Window {
                 alignment: center;
                 HorizontalLayout {
                     alignment: center;
-                    Text { text: "󰔟"; font-size: 22px; color: muted; horizontal-alignment: center; }
+                    Text { text: "󰔟"; font-size: (22px) * Type.scale; color: muted; horizontal-alignment: center; }
                 }
-                Text { text: "Loading…"; font-size: 11px; color: muted; horizontal-alignment: center; }
+                Text { text: "Loading…"; font-size: (11px) * Type.scale; color: muted; horizontal-alignment: center; }
             }
         }
         if viewer == "raw-error": VerticalLayout {
@@ -4937,14 +4953,14 @@ export component AppWindow inherits Window {
             spacing: 0px;
             HorizontalLayout {
                 alignment: center;
-                Text { text: "󰈟"; font-size: 48px; color: muted; horizontal-alignment: center; }
+                Text { text: "󰈟"; font-size: (48px) * Type.scale; color: muted; horizontal-alignment: center; }
             }
             Rectangle { height: 12px; }
-            Text { text: "Can't preview this RAW file"; font-size: 13px; font-weight: 700; color: text; horizontal-alignment: center; wrap: word-wrap; }
+            Text { text: "Can't preview this RAW file"; font-size: (13px) * Type.scale; font-weight: 700; color: text; horizontal-alignment: center; wrap: word-wrap; }
             Rectangle { height: 6px; }
             HorizontalLayout {
                 alignment: center;
-                Text { text: "It may be damaged or use an unsupported RAW format."; font-size: 11px; color: muted; horizontal-alignment: center; wrap: word-wrap; width: min(440px, open-w - 48px); }
+                Text { text: "It may be damaged or use an unsupported RAW format."; font-size: (11px) * Type.scale; color: muted; horizontal-alignment: center; wrap: word-wrap; width: min(440px, open-w - 48px); }
             }
             Rectangle { height: 16px; }
             HorizontalLayout {
@@ -4956,7 +4972,7 @@ export component AppWindow inherits Window {
                     background: surface;
                     border-width: 1px;
                     border-color: hairline;
-                    Text { text: "Open with…"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "Open with…"; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                 }
             }
         }
@@ -4967,14 +4983,14 @@ export component AppWindow inherits Window {
             spacing: 0px;
             HorizontalLayout {
                 alignment: center;
-                Text { text: "󰈟"; font-size: 48px; color: muted; horizontal-alignment: center; }
+                Text { text: "󰈟"; font-size: (48px) * Type.scale; color: muted; horizontal-alignment: center; }
             }
             Rectangle { height: 12px; }
-            Text { text: "Can't preview this HEIC image"; font-size: 13px; font-weight: 700; color: text; horizontal-alignment: center; wrap: word-wrap; }
+            Text { text: "Can't preview this HEIC image"; font-size: (13px) * Type.scale; font-weight: 700; color: text; horizontal-alignment: center; wrap: word-wrap; }
             Rectangle { height: 6px; }
             HorizontalLayout {
                 alignment: center;
-                Text { text: "It may be damaged or use an unsupported HEIC format."; font-size: 11px; color: muted; horizontal-alignment: center; wrap: word-wrap; width: min(440px, open-w - 48px); }
+                Text { text: "It may be damaged or use an unsupported HEIC format."; font-size: (11px) * Type.scale; color: muted; horizontal-alignment: center; wrap: word-wrap; width: min(440px, open-w - 48px); }
             }
             Rectangle { height: 16px; }
             HorizontalLayout {
@@ -4986,7 +5002,7 @@ export component AppWindow inherits Window {
                     background: surface;
                     border-width: 1px;
                     border-color: hairline;
-                    Text { text: "Open with…"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "Open with…"; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                 }
             }
         }
@@ -5019,13 +5035,13 @@ export component AppWindow inherits Window {
                 padding-left: 12px;
                 padding-right: 12px;
                 spacing: 12px;
-                Text { text: "󰁍"; font-size: 16px; color: text; vertical-alignment: center; }
-                Text { text: viewer == "video" || viewer == "scrub" || viewer == "resume" ? "speeder-run.mp4" : is-heic ? "cantina-band.heic" : viewer == "raw-error" ? "broken-shot.dng" : is-raw ? "tatooine-dawn.dng" : "dune-sunset-0412.jpg"; font-size: 13px; font-weight: 700; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                Text { text: is-heic ? "4 / 9" : is-raw ? "5 / 11" : "6 / 248"; font-size: 11px; color: muted; vertical-alignment: center; }
-                if viewer == "decode-error" || viewer == "raw-error": Text { text: "󰏌"; font-size: 16px; color: text; vertical-alignment: center; }
-                Text { text: "󰋽"; font-size: 16px; color: viewer == "heic" || viewer == "raw" ? accent : text; vertical-alignment: center; }
-                Text { text: "󰐊"; font-size: 16px; color: text; vertical-alignment: center; }
-                Text { text: "󰇘"; font-size: 16px; color: text; vertical-alignment: center; }
+                Text { text: "󰁍"; font-size: (16px) * Type.scale; color: text; vertical-alignment: center; }
+                Text { text: viewer == "video" || viewer == "scrub" || viewer == "resume" ? "speeder-run.mp4" : is-heic ? "cantina-band.heic" : viewer == "raw-error" ? "broken-shot.dng" : is-raw ? "tatooine-dawn.dng" : "dune-sunset-0412.jpg"; font-size: (13px) * Type.scale; font-weight: 700; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                Text { text: is-heic ? "4 / 9" : is-raw ? "5 / 11" : "6 / 248"; font-size: (11px) * Type.scale; color: muted; vertical-alignment: center; }
+                if viewer == "decode-error" || viewer == "raw-error": Text { text: "󰏌"; font-size: (16px) * Type.scale; color: text; vertical-alignment: center; }
+                Text { text: "󰋽"; font-size: (16px) * Type.scale; color: viewer == "heic" || viewer == "raw" ? accent : text; vertical-alignment: center; }
+                Text { text: "󰐊"; font-size: (16px) * Type.scale; color: text; vertical-alignment: center; }
+                Text { text: "󰇘"; font-size: (16px) * Type.scale; color: text; vertical-alignment: center; }
             }
         }
         if chrome-on: Rectangle {
@@ -5070,7 +5086,7 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 alignment: center;
                 spacing: 16px;
-                Text { text: "󰁍   󰁔   −   fit   1:1   +   󰑙"; font-size: 14px; color: text; vertical-alignment: center; }
+                Text { text: "󰁍   󰁔   −   fit   1:1   +   󰑙"; font-size: (14px) * Type.scale; color: text; vertical-alignment: center; }
             }
         }
         if viewer == "video" || viewer == "scrub" || viewer == "resume": Rectangle {
@@ -5092,7 +5108,7 @@ export component AppWindow inherits Window {
                 y: 0px;
                 width: 20px;
                 height: parent.height;
-                font-size: 16px;
+                font-size: (16px) * Type.scale;
                 color: text;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -5103,7 +5119,7 @@ export component AppWindow inherits Window {
                 y: 0px;
                 width: 108px;
                 height: parent.height;
-                font-size: 11px;
+                font-size: (11px) * Type.scale;
                 color: muted;
                 vertical-alignment: center;
             }
@@ -5132,7 +5148,7 @@ export component AppWindow inherits Window {
                 y: 0px;
                 width: 40px;
                 height: parent.height;
-                font-size: 11px;
+                font-size: (11px) * Type.scale;
                 color: text;
                 horizontal-alignment: right;
                 vertical-alignment: center;
@@ -5143,7 +5159,7 @@ export component AppWindow inherits Window {
                 y: 0px;
                 width: 24px;
                 height: parent.height;
-                font-size: 16px;
+                font-size: (16px) * Type.scale;
                 color: text;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -5211,7 +5227,7 @@ export component AppWindow inherits Window {
             border-radius: 2px;
             border-width: 1px;
             border-color: hairline;
-            Text { text: "400%"; font-size: 11px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+            Text { text: "400%"; font-size: (11px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
         }
         if viewer == "resume": Rectangle {
             width: min(280px, parent.width - 32px);
@@ -5222,7 +5238,7 @@ export component AppWindow inherits Window {
             border-radius: 10px;
             border-width: 1px;
             border-color: hairline;
-            Text { text: "Resume at 02:14?"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+            Text { text: "Resume at 02:14?"; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
         }
         if is-show && viewer != "slideshow-end": Rectangle {
             y: parent.height - 2px;
@@ -5239,7 +5255,7 @@ export component AppWindow inherits Window {
             border-radius: 8px;
             border-width: 1px;
             border-color: hairline;
-            Text { text: "Paused"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+            Text { text: "Paused"; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
         }
         if viewer == "slideshow-controls" || viewer == "slideshow-interval": ShowPill {
             y: parent.height - 16px - 46px;
@@ -5316,7 +5332,7 @@ export component AppWindow inherits Window {
             y: 14px;
             width: 240px;
             height: 24px;
-            font-size: 16px;
+            font-size: (16px) * Type.scale;
             font-weight: 700;
             color: text;
             vertical-alignment: center;
@@ -5328,7 +5344,7 @@ export component AppWindow inherits Window {
             width: max(0px, min(320px, inner - 150px));
             overflow: elide;
             height: 24px;
-            font-size: 11px;
+            font-size: (11px) * Type.scale;
             color: muted;
             horizontal-alignment: right;
             vertical-alignment: center;
@@ -5345,7 +5361,7 @@ export component AppWindow inherits Window {
                 width: parent.width - 28px;
                 overflow: elide;
                 height: parent.height;
-                font-size: 11px;
+                font-size: (11px) * Type.scale;
                 color: muted;
                 horizontal-alignment: right;
                 vertical-alignment: center;
@@ -5356,7 +5372,7 @@ export component AppWindow inherits Window {
                 height: parent.height;
                 border-radius: 4px;
                 background: cancel-touch.has-hover ? hairline : transparent;
-                Text { text: "×"; font-size: 13px; color: muted; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: "×"; font-size: (13px) * Type.scale; color: muted; horizontal-alignment: center; vertical-alignment: center; }
                 cancel-touch := TouchArea { clicked => { root.stats-cancel(); } }
             }
         }
@@ -5369,8 +5385,8 @@ export component AppWindow inherits Window {
             border-radius: 10px;
             border-width: 1px;
             border-color: hairline;
-            Text { text: "DISKS"; x: 16px; y: 10px; width: 120px; height: 18px; font-size: 11px; font-weight: 700; letter-spacing: 1px; color: muted; }
-            if stat-disks.length == 0: Text { text: "Reading disks…"; x: 42px; y: 44px; width: 200px; height: 18px; font-size: 12px; color: muted; }
+            Text { text: "DISKS"; x: 16px; y: 10px; width: 120px; height: 18px; font-size: (11px) * Type.scale; font-weight: 700; letter-spacing: 1px; color: muted; }
+            if stat-disks.length == 0: Text { text: "Reading disks…"; x: 42px; y: 44px; width: 200px; height: 18px; font-size: (12px) * Type.scale; color: muted; }
             for d[i] in stat-disks: Rectangle {
                 x: 0px;
                 y: 40px + i * 42px;
@@ -5380,9 +5396,9 @@ export component AppWindow inherits Window {
                 // bar takes the room the line had.
                 property <bool> tight: self.width < 560px;
                 property <length> meter-w: tight ? self.width - 160px - 16px - 72px - 8px : self.width - 160px - 280px;
-                Text { text: "󰋊"; x: 16px; y: 0px; width: 18px; height: 36px; font-size: 14px; color: muted; vertical-alignment: center; }
-                Text { text: d.name; x: 42px; y: -2px; width: 110px; height: 18px; font-size: 12px; color: text; overflow: elide; }
-                Text { text: d.mount; x: 42px; y: 14px; width: 110px; height: 16px; font-size: 11px; color: muted; overflow: elide; }
+                Text { text: "󰋊"; x: 16px; y: 0px; width: 18px; height: 36px; font-size: (14px) * Type.scale; color: muted; vertical-alignment: center; }
+                Text { text: d.name; x: 42px; y: -2px; width: 110px; height: 18px; font-size: (12px) * Type.scale; color: text; overflow: elide; }
+                Text { text: d.mount; x: 42px; y: 14px; width: 110px; height: 16px; font-size: (11px) * Type.scale; color: muted; overflow: elide; }
                 Meter {
                     x: 160px;
                     y: parent.tight ? 8px : 14px;
@@ -5394,8 +5410,8 @@ export component AppWindow inherits Window {
                 }
                 // Room for the eject button at the right edge.
                 property <length> ej: d.eject ? 30px : 0px;
-                Text { text: d.pct; x: parent.tight ? parent.width - 16px - 72px - parent.ej : parent.width - 268px - parent.ej; y: -4px; width: 72px; height: 28px; font-size: 22px; font-weight: 700; color: text; horizontal-alignment: right; }
-                Text { text: d.free; x: parent.tight ? 160px : parent.width - 188px - parent.ej; y: parent.tight ? 18px : 2px; width: parent.tight ? max(0px, parent.meter-w - parent.ej) : 172px; height: parent.tight ? 16px : 20px; font-size: 11px; color: muted; overflow: elide; }
+                Text { text: d.pct; x: parent.tight ? parent.width - 16px - 72px - parent.ej : parent.width - 268px - parent.ej; y: -4px; width: 72px; height: 28px; font-size: (22px) * Type.scale; font-weight: 700; color: text; horizontal-alignment: right; }
+                Text { text: d.free; x: parent.tight ? 160px : parent.width - 188px - parent.ej; y: parent.tight ? 18px : 2px; width: parent.tight ? max(0px, parent.meter-w - parent.ej) : 172px; height: parent.tight ? 16px : 20px; font-size: (11px) * Type.scale; color: muted; overflow: elide; }
                 if d.eject: Rectangle {
                     x: parent.width - 12px - 22px;
                     y: 7px;
@@ -5403,7 +5419,7 @@ export component AppWindow inherits Window {
                     height: 22px;
                     border-radius: 4px;
                     background: disk-eject.has-hover ? root.hover : transparent;
-                    Text { text: "󰇪"; font-size: 14px; color: disk-eject.has-hover ? root.text : root.muted; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "󰇪"; font-size: (14px) * Type.scale; color: disk-eject.has-hover ? root.text : root.muted; horizontal-alignment: center; vertical-alignment: center; }
                     disk-eject := TouchArea { mouse-cursor: pointer; clicked => { root.stats-eject(i); } }
                 }
             }
@@ -5417,14 +5433,14 @@ export component AppWindow inherits Window {
             border-radius: 10px;
             border-width: 1px;
             border-color: hairline;
-            if stat-scanning && !stat-has-results: Text { text: "Scanning…"; width: parent.width; height: parent.height; font-size: 12px; color: muted; horizontal-alignment: center; vertical-alignment: center; }
+            if stat-scanning && !stat-has-results: Text { text: "Scanning…"; width: parent.width; height: parent.height; font-size: (12px) * Type.scale; color: muted; horizontal-alignment: center; vertical-alignment: center; }
             Text {
                 text: stat-tree-title;
                 x: 16px;
                 y: 10px;
                 width: parent.width - 32px;
                 height: 18px;
-                font-size: 11px;
+                font-size: (11px) * Type.scale;
                 font-weight: 700;
                 letter-spacing: 1px;
                 color: muted;
@@ -5435,7 +5451,7 @@ export component AppWindow inherits Window {
                 y: 25px;
                 width: parent.width - 32px;
                 height: 14px;
-                font-size: 10px;
+                font-size: (10px) * Type.scale;
                 color: muted;
                 overflow: elide;
                 skipped-touch := TouchArea { }
@@ -5448,7 +5464,7 @@ export component AppWindow inherits Window {
                     border-radius: 6px;
                     border-width: 1px;
                     border-color: hairline;
-                    tip-text := Text { x: 8px; y: 6px; width: parent.width - 16px; text: stat-skipped-tip; font-size: 11px; color: text; wrap: word-wrap; }
+                    tip-text := Text { x: 8px; y: 6px; width: parent.width - 16px; text: stat-skipped-tip; font-size: (11px) * Type.scale; color: text; wrap: word-wrap; }
                 }
             }
             Rectangle {
@@ -5479,7 +5495,7 @@ export component AppWindow inherits Window {
                             y: 6px;
                             width: parent.width - 16px;
                             height: 16px;
-                            font-size: 12px;
+                            font-size: (12px) * Type.scale;
                             color: label-ink;
                             overflow: elide;
                         }
@@ -5489,7 +5505,7 @@ export component AppWindow inherits Window {
                             y: 22px;
                             width: parent.width - 16px;
                             height: 14px;
-                            font-size: 11px;
+                            font-size: (11px) * Type.scale;
                             color: detail-ink;
                             overflow: elide;
                         }
@@ -5507,9 +5523,9 @@ export component AppWindow inherits Window {
             border-radius: 10px;
             border-width: 1px;
             border-color: hairline;
-            if stat-scanning && !stat-has-results: Text { text: "Scanning…"; width: parent.width; height: parent.height; font-size: 12px; color: muted; horizontal-alignment: center; vertical-alignment: center; }
+            if stat-scanning && !stat-has-results: Text { text: "Scanning…"; width: parent.width; height: parent.height; font-size: (12px) * Type.scale; color: muted; horizontal-alignment: center; vertical-alignment: center; }
             property <length> bw: self.width - 32px;
-            Text { text: "FILE TYPES"; x: 16px; y: 10px; width: 160px; height: 18px; font-size: 11px; font-weight: 700; letter-spacing: 1px; color: muted; }
+            Text { text: "FILE TYPES"; x: 16px; y: 10px; width: 160px; height: 18px; font-size: (11px) * Type.scale; font-weight: 700; letter-spacing: 1px; color: muted; }
             for t in stat-types: Rectangle { x: 16px + bw * t.start; y: 40px; width: bw * t.share; height: 16px; background: accent.with-alpha(t.alpha); }
             for t[i] in stat-types: TypeRow { x: 16px; y: 68px + i * 24px; width: parent.width - 32px; name: t.name; count: t.count; size: t.size; ink: root.text; muted-ink: root.muted; swatch: root.accent.with-alpha(t.alpha); }
             if stat-scanning && stat-has-results: Rectangle { width: parent.width; height: parent.height; border-radius: 10px; background: root.bg.with-alpha(0.55); TouchArea { } }
@@ -5523,11 +5539,11 @@ export component AppWindow inherits Window {
             border-radius: 10px;
             border-width: 1px;
             border-color: hairline;
-            if stat-scanning && !stat-has-results: Text { text: "Scanning…"; width: parent.width; height: parent.height; font-size: 12px; color: muted; horizontal-alignment: center; vertical-alignment: center; }
-            Text { text: "CACHE"; x: 16px; y: 12px; width: 80px; height: 16px; font-size: 11px; font-weight: 700; letter-spacing: 1px; color: muted; }
-            Text { text: stat-cache-total; x: 16px; y: 34px; width: 120px; height: 24px; font-size: 20px; font-weight: 700; color: text; }
+            if stat-scanning && !stat-has-results: Text { text: "Scanning…"; width: parent.width; height: parent.height; font-size: (12px) * Type.scale; color: muted; horizontal-alignment: center; vertical-alignment: center; }
+            Text { text: "CACHE"; x: 16px; y: 12px; width: 80px; height: 16px; font-size: (11px) * Type.scale; font-weight: 700; letter-spacing: 1px; color: muted; }
+            Text { text: stat-cache-total; x: 16px; y: 34px; width: 120px; height: 24px; font-size: (20px) * Type.scale; font-weight: 700; color: text; }
             // Short labels, wrapping to a second line rather than cut off.
-            Text { text: stat-cache-detail; x: 16px; y: 62px; width: parent.width - 32px - 188px; height: 30px; font-size: 11px; color: muted; wrap: word-wrap; overflow: elide; }
+            Text { text: stat-cache-detail; x: 16px; y: 62px; width: parent.width - 32px - 188px; height: 30px; font-size: (11px) * Type.scale; color: muted; wrap: word-wrap; overflow: elide; }
             Rectangle {
                 visible: stat-has-results;
                 x: parent.width - 16px - 180px;
@@ -5537,7 +5553,7 @@ export component AppWindow inherits Window {
                 border-radius: 6px;
                 border-width: 1px;
                 border-color: line;
-                Text { text: "Clear thumbnail cache"; font-size: 11px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: "Clear thumbnail cache"; font-size: (11px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                 TouchArea { clicked => { root.stats-clear-thumbs(); } }
             }
             if stat-scanning && stat-has-results: Rectangle { width: parent.width; height: parent.height; border-radius: 10px; background: root.bg.with-alpha(0.55); TouchArea { } }
@@ -5551,11 +5567,11 @@ export component AppWindow inherits Window {
             border-radius: 10px;
             border-width: 1px;
             border-color: hairline;
-            if stat-scanning && !stat-has-results: Text { text: "Scanning…"; width: parent.width; height: parent.height; font-size: 12px; color: muted; horizontal-alignment: center; vertical-alignment: center; }
-            Text { text: "TRASH"; x: 16px; y: 12px; width: 80px; height: 16px; font-size: 11px; font-weight: 700; letter-spacing: 1px; color: muted; }
-            Text { text: stat-trash-size; x: 16px; y: 34px; width: parent.width - 32px - 140px; height: 24px; font-size: 20px; font-weight: 700; color: text; }
+            if stat-scanning && !stat-has-results: Text { text: "Scanning…"; width: parent.width; height: parent.height; font-size: (12px) * Type.scale; color: muted; horizontal-alignment: center; vertical-alignment: center; }
+            Text { text: "TRASH"; x: 16px; y: 12px; width: 80px; height: 16px; font-size: (11px) * Type.scale; font-weight: 700; letter-spacing: 1px; color: muted; }
+            Text { text: stat-trash-size; x: 16px; y: 34px; width: parent.width - 32px - 140px; height: 24px; font-size: (20px) * Type.scale; font-weight: 700; color: text; }
             // Under the size, as on the cache card.
-            Text { text: stat-trash-count; x: 16px; y: 62px; width: parent.width - 32px - 140px; height: 18px; font-size: 11px; color: muted; overflow: elide; }
+            Text { text: stat-trash-count; x: 16px; y: 62px; width: parent.width - 32px - 140px; height: 18px; font-size: (11px) * Type.scale; color: muted; overflow: elide; }
             Rectangle {
                 visible: stat-has-results;
                 x: parent.width - 16px - 112px;
@@ -5568,7 +5584,7 @@ export component AppWindow inherits Window {
                 border-width: 1px;
                 border-color: danger;
                 background: trash-touch.has-hover ? danger.with-alpha(0.12) : transparent;
-                Text { text: "Empty trash"; font-size: 12px; color: danger; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: "Empty trash"; font-size: (12px) * Type.scale; color: danger; horizontal-alignment: center; vertical-alignment: center; }
                 // Opens the Trash, where emptying asks to confirm.
                 trash-touch := TouchArea { clicked => { root.place-open(2, 0); } }
             }
@@ -5595,8 +5611,8 @@ export component AppWindow inherits Window {
                     padding-top: 24px;
                     spacing: 8px;
                     alignment: start;
-                    Text { text: "󰀦  Permanently delete \{stat-trash-count} (\{stat-trash-size})?"; font-size: 13px; font-weight: 700; color: text; wrap: word-wrap; }
-                    Text { text: "This can't be undone."; font-size: 12px; color: muted; }
+                    Text { text: "󰀦  Permanently delete \{stat-trash-count} (\{stat-trash-size})?"; font-size: (13px) * Type.scale; font-weight: 700; color: text; wrap: word-wrap; }
+                    Text { text: "This can't be undone."; font-size: (12px) * Type.scale; color: muted; }
                     Rectangle { vertical-stretch: 1; }
                     HorizontalLayout {
                         alignment: end;
@@ -5608,7 +5624,7 @@ export component AppWindow inherits Window {
                             border-radius: 6px;
                             border-width: 2px;
                             border-color: accent;
-                            Text { text: "Cancel"; font-size: 12px; color: text; horizontal-alignment: center; vertical-alignment: center; }
+                            Text { text: "Cancel"; font-size: (12px) * Type.scale; color: text; horizontal-alignment: center; vertical-alignment: center; }
                         }
                         Rectangle {
                             width: 168px;
@@ -5616,7 +5632,7 @@ export component AppWindow inherits Window {
                             border-radius: 6px;
                             background: danger;
                             opacity: danger-armed ? 1 : 0.42;
-                            Text { text: "Delete permanently"; font-size: 12px; color: on-danger; horizontal-alignment: center; vertical-alignment: center; }
+                            Text { text: "Delete permanently"; font-size: (12px) * Type.scale; color: on-danger; horizontal-alignment: center; vertical-alignment: center; }
                         }
                     }
                 }
@@ -5635,8 +5651,8 @@ export component AppWindow inherits Window {
         border-radius: 8px;
         border-width: 1px;
         border-color: accent;
-        Text { text: drag-glyph; x: 14px; y: 0px; width: 18px; height: parent.height; font-size: 14px; color: accent; vertical-alignment: center; }
-        drag-line := Text { text: drag-label; x: 40px; y: 0px; width: parent.width - 54px; height: parent.height; font-size: 12px; color: text; vertical-alignment: center; overflow: elide; }
+        Text { text: drag-glyph; x: 14px; y: 0px; width: 18px; height: parent.height; font-size: (14px) * Type.scale; color: accent; vertical-alignment: center; }
+        drag-line := Text { text: drag-label; x: 40px; y: 0px; width: parent.width - 54px; height: parent.height; font-size: (12px) * Type.scale; color: text; vertical-alignment: center; overflow: elide; }
     }
 
     // Only as tall as its rows: 28 each, at most 8, under the field.
@@ -5660,8 +5676,8 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     padding-left: 8px;
                     spacing: 8px;
-                    Text { text: "󰉋"; font-size: 14px; color: accent; vertical-alignment: center; }
-                    Text { text: c; font-size: 12px; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    Text { text: "󰉋"; font-size: (14px) * Type.scale; color: accent; vertical-alignment: center; }
+                    Text { text: c; font-size: (12px) * Type.scale; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                 }
             }
         }
@@ -5703,16 +5719,16 @@ export component AppWindow inherits Window {
                     padding-left: 8px;
                     padding-right: 8px;
                     spacing: 6px;
-                    Text { text: "󰍉"; font-size: 13px; color: muted; vertical-alignment: center; }
+                    Text { text: "󰍉"; font-size: (13px) * Type.scale; color: muted; vertical-alignment: center; }
                     Text {
                         text: key-filter != "" ? key-filter : "Filter shortcuts";
-                        font-size: 12px;
+                        font-size: (12px) * Type.scale;
                         color: key-filter != "" ? text : muted;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                         overflow: elide;
                     }
-                    Text { text: "Esc"; font-size: 11px; color: muted; vertical-alignment: center; }
+                    Text { text: "Esc"; font-size: (11px) * Type.scale; color: muted; vertical-alignment: center; }
                 }
             }
             Flickable {
@@ -5730,7 +5746,7 @@ export component AppWindow inherits Window {
                     width: col-w;
                     alignment: start;
                     spacing: 4px;
-                    Text { text: section.title; height: 20px; font-size: 11px; font-weight: 700; letter-spacing: 1px; color: muted; }
+                    Text { text: section.title; height: 20px; font-size: (11px) * Type.scale; font-weight: 700; letter-spacing: 1px; color: muted; }
                     for row in section.rows: HorizontalLayout {
                         height: 22px;
                         spacing: 8px;
@@ -5740,7 +5756,42 @@ export component AppWindow inherits Window {
                             alignment: start;
                             for k in row.keys: KeyCap { key: k; ink: root.text; line-ink: root.line; y: 2px; }
                         }
-                        Text { text: row.label; font-size: 11px; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        Text { text: row.label; font-size: (11px) * Type.scale; color: text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    }
+                }
+            }
+        }
+    }
+
+    if !harness && overlay == "about": Rectangle {
+        background: #000000.with-alpha(0.6);
+        TouchArea { clicked => { root.about-close(); } }
+        Rectangle {
+            width: min(440px, parent.width - 32px);
+            height: min(220px, parent.height - 32px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: surface;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: hairline;
+            TouchArea { }
+            VerticalLayout {
+                padding: 20px;
+                spacing: 8px;
+                Text { text: "Robin"; font-size: (13px) * Type.scale; font-weight: 700; color: text; }
+                Text { text: "File manager and media viewer for the R2-D2 desktop."; font-size: (12px) * Type.scale; color: muted; wrap: word-wrap; }
+                Text { text: "Theme follows R2-D2 and is not configurable here."; font-size: (12px) * Type.scale; color: muted; wrap: word-wrap; }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    alignment: end;
+                    Rectangle {
+                        width: 88px;
+                        height: 32px;
+                        border-radius: 6px;
+                        background: accent;
+                        Text { text: "Close"; font-size: (12px) * Type.scale; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.about-close(); } }
                     }
                 }
             }

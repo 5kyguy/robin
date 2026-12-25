@@ -23,7 +23,7 @@ use crate::model::{Listing, Nav, SortDir, SortKey};
 use crate::ops::{self, Clipboard, Env, Job, JobKind, Mods, Op, Outcome, Progress, Trashed};
 use crate::safety::DirFd;
 use crate::toast::{Toast, ToastStack};
-use crate::{AppWindow, Columns, Error, GridLine, Mark, MarkRun, Result, Row};
+use crate::{AppWindow, Columns, Error, GridLine, Mark, MarkRun, Result, Row, Type};
 
 /// What the trash/delete dialog is asking about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,6 +268,8 @@ pub enum Action {
     MenuFocus,
     /// A line of the DEVICES menu was picked, by keyboard.
     DevicePick(usize),
+    /// Show the About dialog.
+    About,
 }
 
 /// The file right-click menu while it is open.
@@ -1985,7 +1987,7 @@ impl Controller {
                 Some(name) if self.dir.join(&name).is_dir() => {
                     Action::Navigate(self.dir.join(name))
                 }
-                Some(name) => self.open_viewer(&name),
+                Some(name) => self.open_item(&name),
                 None => Action::None,
             },
             keys::BACKSPACE => self.go_up(),
@@ -2063,6 +2065,17 @@ impl Controller {
     }
 
     /// The folder's own name, for the search field's scope label.
+    /// The bar's focused label: the viewed file, else the open folder.
+    pub fn window_title(&self) -> String {
+        if let Some(v) = &self.viewer {
+            return v.current().to_string_lossy().into_owned();
+        }
+        if self.env.home.as_deref() == Some(self.dir.as_path()) {
+            return "Home".into();
+        }
+        self.dir_name()
+    }
+
     pub fn dir_name(&self) -> String {
         self.dir
             .file_name()
@@ -2541,9 +2554,21 @@ impl Controller {
             .is_some_and(|n| self.entry(&n).is_some_and(|e| e.is_dir));
         let no_trash = !in_trash
             && (limits.no_trash || ops::trash_choice(&self.dir, &self.env) == TrashChoice::Ask);
+        let image = self
+            .file_menu
+            .as_ref()
+            .map(|m| m.target.clone())
+            .or_else(|| names.first().cloned())
+            .is_some_and(|n| {
+                matches!(
+                    crate::viewer::media(Path::new(&n)),
+                    Some(crate::viewer::Media::Image)
+                )
+            });
         crate::menus::FileCtx {
             count: names.len(),
             dir,
+            image,
             can_paste: self.clip.clip().is_some(),
             no_trash,
             in_trash,
@@ -2777,6 +2802,7 @@ impl Controller {
                 self.begin_dir_folder_size();
                 Action::Open(Dialog::Properties(self.folder_properties()))
             }
+            BgAct::About => Action::About,
         }
     }
 
@@ -3030,6 +3056,18 @@ impl Controller {
         match act {
             FileAct::Open => self.open_item(&target),
             FileAct::OpenWith => Action::ChooseApp(self.dir.join(&target)),
+            FileAct::Wallpaper => Action::Launch(crate::delegate::argv(
+                crate::delegate::Handoff::Wallpaper,
+                &self.dir.join(&target),
+            )),
+            FileAct::Annotate => Action::Launch(crate::delegate::argv(
+                crate::delegate::Handoff::Annotate,
+                &self.dir.join(&target),
+            )),
+            FileAct::Share => Action::Launch(crate::delegate::argv(
+                crate::delegate::Handoff::Share,
+                &self.dir.join(&target),
+            )),
             FileAct::Cut => {
                 self.clip.cut(&self.dir, self.names());
                 Action::Redraw
@@ -3077,10 +3115,7 @@ impl Controller {
     fn open_preferred(&self, path: &Path) -> Action {
         match crate::apps::preferred_argv(&self.env.apps, path) {
             Ok(Some(argv)) => Action::Launch(argv),
-            Ok(None) => Action::Launch(crate::delegate::argv(
-                crate::delegate::Handoff::Default,
-                path,
-            )),
+            Ok(None) => Action::Launch(open_argv(path)),
             Err((app, why)) => Action::Danger(open_with::failed_text(
                 &path.file_name().unwrap_or_default().to_string_lossy(),
                 &app,
@@ -3697,6 +3732,15 @@ struct State {
     marks_model: RefCell<Option<Rc<VecModel<Mark>>>>,
     grid_model: RefCell<Option<Rc<VecModel<GridLine>>>>,
     row_fill_queued: std::cell::Cell<bool>,
+    /// Held for the process lifetime so a second launch can forward.
+    lock: Option<crate::instance::Lock>,
+    /// A file to select or open once the folder has listed.
+    pending: Option<Pending>,
+    /// The About dialog is open.
+    about: bool,
+    text_scale: f32,
+    reduce_motion: bool,
+    desktop_poll: std::time::Instant,
     /// The job on the job thread, so eject can tell whether it writes to
     /// (or reads from) the drive.
     running: Option<Job>,
@@ -5873,11 +5917,20 @@ pub struct Launch {
     pub prefs: Option<PathBuf>,
     /// Removable drives: UDisks2, a fake in renders, or none.
     pub devices: Option<Arc<dyn crate::devices::DeviceBackend>>,
+    /// A file to select or open once the startup folder has listed.
+    pub pending: Option<Pending>,
+}
+
+/// What a launch or `--select` should do once the folder has listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pending {
+    Select(OsString),
+    Open(OsString),
 }
 
 impl Launch {
     /// The interactive app: the system's home and trash, the desktop's
-    /// theme (cyan when R2-D2's state directory has none), comfortable.
+    /// theme (White when R2-D2's state directory has none), comfortable.
     pub fn system(dir: PathBuf) -> Self {
         let env = Env::from_system();
         Self {
@@ -5889,18 +5942,41 @@ impl Launch {
             clock: None,
             mounts: std::sync::Arc::new(crate::mounts::SystemMounts),
             devices: crate::devices::from_env(),
+            pending: None,
         }
     }
 }
 
 pub fn run(dir: PathBuf) -> Result<i32> {
+    run_with(Launch::system(dir))
+}
+
+pub fn run_with(launch: Launch) -> Result<i32> {
     // set_xdg_app_id answers NoPlatform until a backend exists, and the
     // winit backend bakes the id into the window at creation: taskbars,
     // window rules, and the desktop entry's StartupWMClass match on it.
     // The render harnesses select their backend first and set it there.
+    let sock = crate::instance::runtime_socket();
+    let lock = match crate::instance::Lock::acquire(&sock) {
+        Ok(lock) => lock,
+        Err(_) => {
+            let request = match &launch.pending {
+                Some(Pending::Select(name)) => {
+                    crate::instance::Request::Select(launch.dir.join(name))
+                }
+                Some(Pending::Open(name)) => crate::instance::Request::Open(launch.dir.join(name)),
+                None => crate::instance::Request::Open(launch.dir.clone()),
+            };
+            if crate::instance::forward(&request) {
+                return Ok(0);
+            }
+            return Err(Error::Message("robin is already running".into()));
+        }
+    };
     let _ = slint::BackendSelector::new().select();
     slint::set_xdg_app_id("dev.skyguy.robin").map_err(|e| Error::Message(e.to_string()))?;
-    let ui = build(Launch::system(dir))?;
+    let ui = build(launch)?;
+    with_state(|_, st| st.borrow_mut().lock = Some(lock));
     ui.show().map_err(|e| Error::Message(e.to_string()))?;
     slint::run_event_loop().map_err(|e| Error::Message(e.to_string()))?;
     // Remember where a playing file was left.
@@ -5946,6 +6022,18 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
     apply_theme(&ui, &launch.theme);
     ui.set_harness(false);
     ui.set_compact(launch.compact);
+    // Renders stay at the default text size with motion on, whatever the
+    // desktop says.
+    let (scale, reduce) = if SCRIPTED.with(|s| s.get()) {
+        (1.0, false)
+    } else {
+        (
+            crate::desktop::text_scale(),
+            crate::desktop::reduce_motion(),
+        )
+    };
+    ui.global::<Type>().set_scale(scale);
+    ui.set_reduce_motion(reduce);
     let cache_dir = launch.env.cache_dir();
     let mut ctl = Controller::new(launch.dir, launch.env);
     ctl.compact = launch.compact;
@@ -6012,6 +6100,12 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         marks_model: RefCell::new(None),
         grid_model: RefCell::new(None),
         row_fill_queued: std::cell::Cell::new(false),
+        lock: None,
+        pending: launch.pending,
+        about: false,
+        text_scale: scale,
+        reduce_motion: reduce,
+        desktop_poll: std::time::Instant::now() + Duration::from_secs(2),
         running: None,
         dev: Devices {
             backend: launch.devices,
@@ -6078,6 +6172,8 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
             if let Some(ui) = w.upgrade() {
                 poll_watch(&ui, &st);
                 poll_theme(&ui, &st);
+                poll_desktop(&ui, &st);
+                poll_instance(&ui, &st);
             }
         },
     );
@@ -6300,12 +6396,29 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
                 },
             });
         }
+        if st.borrow().about {
+            if text == keys::ESCAPE || text == keys::RETURN {
+                st.borrow_mut().about = false;
+                if let Some(ui) = w.upgrade() {
+                    apply(&ui, &st, Action::Redraw);
+                }
+            }
+            return true;
+        }
         let action = st.borrow_mut().ctl.key_mods(&text, ctrl, shift, alt);
         let handled = action != Action::None;
         if let Some(ui) = w.upgrade() {
             apply(&ui, &st, action);
         }
         handled
+    });
+    let w = ui.as_weak();
+    let st = state.clone();
+    ui.on_about_close(move || {
+        st.borrow_mut().about = false;
+        if let Some(ui) = w.upgrade() {
+            apply(&ui, &st, Action::Redraw);
+        }
     });
     let w = ui.as_weak();
     let st = state.clone();
@@ -6395,7 +6508,7 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         let row = st.borrow().ctl.row_name(index.max(0) as usize);
         let action = match row {
             Some((name, true)) => Action::Navigate(st.borrow().ctl.dir.join(name)),
-            Some((name, false)) => st.borrow_mut().ctl.open_viewer(&name),
+            Some((name, false)) => st.borrow_mut().ctl.open_item(&name),
             None => Action::None,
         };
         if let Some(ui) = w.upgrade() {
@@ -6650,6 +6763,18 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         let Some(ui) = w2.upgrade() else { return };
         blur_rename(&ui, &st2);
         let action = st2.borrow_mut().ctl.open_background_menu(x, y);
+        apply(&ui, &st2, action);
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    // The top bar's ⋯ opens the background menu under it.
+    ui.on_overflow_menu(move || {
+        let Some(ui) = w2.upgrade() else { return };
+        blur_rename(&ui, &st2);
+        let width = ui.window().size().width as f32 / ui.window().scale_factor();
+        let action = st2
+            .borrow_mut()
+            .ctl
+            .open_background_menu((width - 260.0).max(8.0), 48.0);
         apply(&ui, &st2, action);
     });
     let (w2, st2) = (ui.as_weak(), state.clone());
@@ -7301,8 +7426,14 @@ fn landed(ui: &AppWindow, st: &Shared, read: ReadResult) {
                 }
             }
             start_side(&mut s);
+            let pending_action = take_pending(&mut s);
             let (list_y, grid_y) = (ui.get_list_scroll(), ui.get_grid_scroll());
             redraw(ui, &s);
+            if let Some(action) = pending_action {
+                drop(s);
+                apply(ui, st, action);
+                return;
+            }
             if moved {
                 ui.set_list_scroll(0.0);
                 ui.set_grid_scroll(0.0);
@@ -9705,10 +9836,15 @@ fn redraw(ui: &AppWindow, s: &State) {
             ui.set_overlay("menu-device".into());
         }
         None if ctl.searching => ui.set_overlay("search".into()),
+        None if s.about => ui.set_overlay("about".into()),
         None => ui.set_overlay(SharedString::new()),
     }
     sync_rename(ui, s);
     reveal(ui, s);
+    ui.set_window_title(ctl.window_title().into());
+    if s.lock.is_some() {
+        crate::desktop::publish_cwd(&ctl.dir);
+    }
 }
 
 /// The open menu's highlight: which line has focus, and the submenu
@@ -10098,6 +10234,10 @@ fn apply(ui: &AppWindow, st: &Shared, action: Action) {
         Action::Rename { dir, from, to } => rename_async(ui, st, dir, from, to),
         Action::RenameUi => sync_rename(ui, &st.borrow()),
         Action::CopyPaths(paths) => copy_paths(ui, st, paths),
+        Action::About => {
+            st.borrow_mut().about = true;
+            redraw(ui, &st.borrow());
+        }
         Action::Answer(choice) => {
             if let Some(tx) = st.borrow_mut().reply.take() {
                 let _ = tx.send(choice);
@@ -10852,13 +10992,151 @@ pub fn set_toast_rows(ui: &AppWindow, d: &DetailRows) {
     ))));
 }
 
-pub fn start_dir(arg: Option<&Path>) -> PathBuf {
-    match arg {
-        Some(p) => p.to_path_buf(),
-        None => std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| "/".into()),
+/// argv for a file Robin does not show itself and has no saved or
+/// desktop default for: PDFs to Zathura, archives to File Roller,
+/// anything else to `xdg-open`.
+fn open_argv(path: &Path) -> Vec<OsString> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let kind = match ext.as_str() {
+        "pdf" => crate::delegate::Handoff::Pdf,
+        "zip" | "tar" | "gz" | "zst" | "xz" | "bz2" | "7z" | "rar" | "tgz" => {
+            crate::delegate::Handoff::Archive
+        }
+        _ => crate::delegate::Handoff::Default,
+    };
+    crate::delegate::argv(kind, path)
+}
+
+/// Select (or open) the file a launch or a forwarded request named, once
+/// its folder has listed.
+fn take_pending(s: &mut State) -> Option<Action> {
+    if !s.ctl.loaded {
+        return None;
     }
+    let pending = s.pending.clone()?;
+    let name = match &pending {
+        Pending::Select(name) | Pending::Open(name) => name.clone(),
+    };
+    let present = s.ctl.listing.entries().iter().any(|e| e.name == name);
+    s.pending = None;
+    if !present {
+        return None;
+    }
+    s.ctl.listing.select_only(name.clone());
+    match pending {
+        Pending::Select(_) => None,
+        Pending::Open(_) => Some(s.ctl.open_item(&name)),
+    }
+}
+
+fn raise_window(ui: &AppWindow) {
+    let _ = ui.show();
+    ui.window().set_minimized(false);
+}
+
+/// Follow the desktop's text-size knob and reduced-motion setting,
+/// re-read every 2s.
+fn poll_desktop(ui: &AppWindow, st: &Shared) {
+    let now = std::time::Instant::now();
+    if SCRIPTED.with(|s| s.get()) || now < st.borrow().desktop_poll {
+        return;
+    }
+    let scale = crate::desktop::text_scale();
+    let reduce = crate::desktop::reduce_motion();
+    let mut s = st.borrow_mut();
+    s.desktop_poll = now + Duration::from_secs(2);
+    let changed = (s.text_scale - scale).abs() > f32::EPSILON || s.reduce_motion != reduce;
+    s.text_scale = scale;
+    s.reduce_motion = reduce;
+    drop(s);
+    if changed {
+        ui.global::<Type>().set_scale(scale);
+        ui.set_reduce_motion(reduce);
+        redraw(ui, &st.borrow());
+    }
+}
+
+/// Requests a second launch forwarded to this window.
+fn poll_instance(ui: &AppWindow, st: &Shared) {
+    loop {
+        let request = {
+            let s = st.borrow();
+            let Some(lock) = s.lock.as_ref() else {
+                return;
+            };
+            match lock.poll() {
+                Ok(Some(request)) => request,
+                _ => return,
+            }
+        };
+        handle_request(ui, st, request);
+    }
+}
+
+fn handle_request(ui: &AppWindow, st: &Shared, request: crate::instance::Request) {
+    raise_window(ui);
+    match request {
+        crate::instance::Request::Raise => {}
+        crate::instance::Request::Open(path) => follow_path(ui, st, &path, false),
+        crate::instance::Request::Select(path) => follow_path(ui, st, &path, true),
+    }
+}
+
+fn follow_path(ui: &AppWindow, st: &Shared, path: &Path, select: bool) {
+    let (dir, pending) = start_at(Some(path), select);
+    let same = st.borrow().ctl.dir == dir;
+    {
+        let mut s = st.borrow_mut();
+        s.pending = pending;
+        s.about = false;
+    }
+    if same {
+        if st.borrow().ctl.loaded {
+            let action = take_pending(&mut st.borrow_mut());
+            match action {
+                Some(action) => apply(ui, st, action),
+                None => redraw(ui, &st.borrow()),
+            }
+        }
+        return;
+    }
+    apply(ui, st, Action::Navigate(dir));
+}
+
+pub fn start_dir(arg: Option<&Path>) -> PathBuf {
+    start_at(arg, false).0
+}
+
+/// Folder to open, and a file to select or open once it has listed.
+/// `robin photo.jpg` (a MIME launch) opens the parent and the viewer.
+pub fn start_at(arg: Option<&Path>, select: bool) -> (PathBuf, Option<Pending>) {
+    let home = || {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/".into())
+    };
+    let Some(path) = arg else {
+        return (home(), None);
+    };
+    if path.is_file() {
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_os_string();
+        let pending = if select {
+            Pending::Select(name)
+        } else {
+            Pending::Open(name)
+        };
+        return (dir, Some(pending));
+    }
+    (path.to_path_buf(), None)
 }
 
 #[cfg(test)]
@@ -11827,7 +12105,8 @@ mod tests {
         fs::write(c.dir.join("notes.txt"), b"n").unwrap();
         c.reload().unwrap();
         select(&mut c, "notes.txt");
-        assert_eq!(c.key(keys::RETURN, false, false), Action::None, "not media");
+        let want = Action::Launch(vec!["xdg-open".into(), c.dir.join("notes.txt").into()]);
+        assert_eq!(c.key(keys::RETURN, false, false), want, "not media");
         assert!(c.viewer.is_none());
         select(&mut c, "a.jpg");
         assert_eq!(c.key(keys::RETURN, false, false), Action::Redraw);
@@ -15185,10 +15464,11 @@ mod tests {
         let mut c = setup("menu-wrap");
         select(&mut c, "a.jpg");
         press(&mut c, keys::MENU);
-        // Open · Open with… · ─ · Cut · Copy · Paste (greyed: nothing to
-        // paste) · Rename · ─ · Move to Trash · ─ · Copy path · Properties
+        // Open · Open with… · Set as wallpaper · Annotate · Share · ─ ·
+        // Cut · Copy · Paste (greyed: nothing to paste) · Rename · ─ ·
+        // Move to Trash · ─ · Copy path · Properties
         let mut seen = vec![focused_label(&c).unwrap()];
-        for _ in 0..9 {
+        for _ in 0..12 {
             assert_eq!(press(&mut c, keys::DOWN), Action::MenuFocus);
             seen.push(focused_label(&c).unwrap());
         }
@@ -15197,6 +15477,9 @@ mod tests {
             [
                 "Open",
                 "Open with…",
+                "Set as wallpaper",
+                "Annotate",
+                "Share",
                 "Cut",
                 "Copy",
                 "Rename",
@@ -15703,5 +15986,32 @@ mod tests {
             "New file 3"
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_argument_opens_its_parent_and_remembers_the_name() {
+        let dir = std::env::temp_dir().join(format!("robin-start-at-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("notes.txt");
+        fs::write(&file, b"n").unwrap();
+        let (got, pending) = start_at(Some(&file), true);
+        assert_eq!(got, dir);
+        assert_eq!(pending, Some(Pending::Select("notes.txt".into())));
+        let (_, pending) = start_at(Some(&file), false);
+        assert_eq!(pending, Some(Pending::Open("notes.txt".into())));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn return_on_a_pdf_hands_it_to_zathura() {
+        let mut c = setup("open-pdf");
+        fs::write(c.dir.join("manual.pdf"), b"%").unwrap();
+        c.reload().unwrap();
+        select(&mut c, "manual.pdf");
+        assert_eq!(
+            c.key(keys::RETURN, false, false),
+            Action::Launch(vec!["zathura".into(), c.dir.join("manual.pdf").into()])
+        );
     }
 }
