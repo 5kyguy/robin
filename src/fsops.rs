@@ -779,6 +779,10 @@ pub struct TransferReport {
     /// Same-disk merges that finished earlier in a job, top level only,
     /// with what each moved, so a later cancel's Details can list them.
     pub finished_merges: Vec<PartialMerge>,
+    /// Top-level items of a same-disk move that finished, in job order:
+    /// merges and plain items alike, so a later cancel's Details can
+    /// list them in that order.
+    pub finished_tops: Vec<FinishedTop>,
     /// Things a cancel or error cleanup landed but couldn't take back.
     pub leftovers: Vec<String>,
     /// Folders merged into an existing one, for the done toast.
@@ -786,6 +790,16 @@ pub struct TransferReport {
     /// The names new top-level items landed under, which is not always
     /// the name they came with (Keep both).
     pub placed: Vec<std::ffi::OsString>,
+}
+
+/// A top-level item of a same-disk move that finished.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FinishedTop {
+    /// A plain file, or a folder moved whole under a new name.
+    Moved(String),
+    /// A folder merged into the same-named one; the next entry of
+    /// [`TransferReport::finished_merges`].
+    Merge,
 }
 
 /// A finished merge of one folder into the same-named folder.
@@ -1238,7 +1252,9 @@ pub fn move_child(
             });
         }
     }
-    LANDED.with(|l| l.borrow_mut().truncate(mark));
+    if !in_copy_job() {
+        LANDED.with(|l| l.borrow_mut().truncate(mark));
+    }
     out
 }
 
@@ -2762,18 +2778,139 @@ fn resolve_dest_name(
 const KEEP_BOTH_TRIES: usize = 16;
 
 /// An entry this job created under a new name, never one it replaced.
+#[derive(Clone)]
 struct Landed {
     parent: (u64, u64),
     name: std::ffi::OsString,
     id: (u64, u64),
     dir: bool,
+    /// The folder holding it, relative to the job's destination folder.
+    at: PathBuf,
 }
 
 thread_local! {
     /// Everything the running transfer landed, so a folder can take back
     /// exactly its own entries when it is cancelled or fails. A transfer
-    /// runs on one thread; [`move_child`] clears its entries when done.
+    /// runs on one thread; [`move_child`] clears its entries when done,
+    /// except inside a copy job (see [`COPY_JOB`]).
     static LANDED: std::cell::RefCell<Vec<Landed>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    /// Set while a copy job runs on a local disk. A copy keeps its
+    /// sources, so a Cancel inside a later item can take back what the
+    /// earlier items of the same job added too: [`LANDED`] is kept across
+    /// the job's top-level items instead of being cleared after each.
+    /// Moves never set it: an earlier moved item's source is already
+    /// gone, so taking its copy back would lose it.
+    static COPY_JOB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Keep what a copy job lands across all its top-level items, until the
+/// guard drops at the end of the job.
+pub struct CopyJob(bool);
+
+impl CopyJob {
+    pub fn begin() -> Self {
+        LANDED.with(|l| l.borrow_mut().clear());
+        Self(COPY_JOB.with(|c| c.replace(true)))
+    }
+}
+
+impl Drop for CopyJob {
+    fn drop(&mut self) {
+        COPY_JOB.with(|c| c.set(self.0));
+        LANDED.with(|l| l.borrow_mut().clear());
+    }
+}
+
+fn in_copy_job() -> bool {
+    COPY_JOB.with(|c| c.get())
+}
+
+/// Take back everything a cancelled copy job added to `dest`, the job's
+/// destination folder, across all its top-level items: deepest first, so
+/// a folder this job created goes once its added contents are gone. Each
+/// entry goes only while it is still the inode the job made. Files a
+/// Replace or Merge overwrote were never recorded, so they keep the new
+/// contents, and so does anything another program put there.
+///
+/// Call it only inside a [`CopyJob`] on a local disk: files copied onto a
+/// phone are not recorded as they land.
+pub fn undo_copy_job(dest: &DirFd, leftovers: &mut Vec<String>) {
+    let mut landed = LANDED.with(|l| l.borrow().clone());
+    let depth = |e: &Landed| e.at.components().count();
+    // Stable, so entries in one folder stay in landing order; deepest
+    // folders first, then each folder's entries in reverse landing order.
+    landed.sort_by_key(|e| depth(e));
+    let mut order: Vec<&Landed> = Vec::with_capacity(landed.len());
+    let mut rest = landed.as_slice();
+    while let Some(last) = rest.last() {
+        let d = depth(last);
+        let split = rest
+            .iter()
+            .rposition(|e| depth(e) != d)
+            .map_or(0, |i| i + 1);
+        order.extend(rest[split..].iter().rev());
+        rest = &rest[..split];
+    }
+    for entry in order {
+        // Walk down from the destination without following links.
+        let mut chain = Vec::new();
+        let mut ok = true;
+        for part in entry.at.iter() {
+            let at = chain.last().unwrap_or(dest);
+            match at.open_dir_nofollow(part) {
+                Ok(d) => chain.push(d),
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let at = chain.last().unwrap_or(dest);
+        // The folder must still be the one the entry landed in.
+        match rustix::fs::fstat(at.as_fd()) {
+            Ok(st) if ident(&st) == entry.parent => {}
+            _ => continue,
+        }
+        let Ok(c) = component(&entry.name) else {
+            continue;
+        };
+        match rustix::fs::statat(at.as_fd(), c.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) if ident(&st) == entry.id => {}
+            _ => continue,
+        }
+        // A finished copy carries the source mode; make our own folder
+        // writable again to take back what it holds.
+        if let Ok(st) = rustix::fs::fstat(at.as_fd()) {
+            if st.st_mode & 0o200 == 0 {
+                let _ = rustix::fs::fchmod(
+                    at.as_fd(),
+                    Mode::from_raw_mode((st.st_mode & 0o777) | 0o700),
+                );
+            }
+        }
+        let flags = if entry.dir {
+            AtFlags::REMOVEDIR
+        } else {
+            AtFlags::empty()
+        };
+        // Recheck right before removing; an rmdir only ever takes an
+        // empty folder.
+        match rustix::fs::statat(at.as_fd(), c.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) if ident(&st) == entry.id => {
+                if let Err(e) = unlink_landed(at, &c, flags) {
+                    leftovers.push(leftover(&entry.at.join(&entry.name), e));
+                }
+            }
+            _ => {}
+        }
+    }
+    LANDED.with(|l| l.borrow_mut().clear());
 }
 
 fn ident(st: &rustix::fs::Stat) -> (u64, u64) {
@@ -3012,6 +3149,7 @@ fn land_keep_both(
                         name: name.clone(),
                         id: ident(&st),
                         dir: is_dir(st.st_mode) && !is_lnk(st.st_mode),
+                        at: DEST_AT.with(|d| d.borrow().clone()),
                     })
                 });
                 return Ok(name);

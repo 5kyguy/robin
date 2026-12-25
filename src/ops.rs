@@ -518,8 +518,40 @@ impl Outcome {
                 // merged, so they count too: "Merged 2 folders: …".
                 let earlier = &self.report.finished_merges;
                 let mut details = Vec::new();
-                for level in earlier.iter().chain(levels) {
-                    details.extend(level.moved_list.iter().map(|p| format!("{p} — moved")));
+                // Plain files and folders moved whole before the cancel
+                // stay moved too, so they are listed with the earlier
+                // merges, in the order the job finished them.
+                let tops = &self.report.finished_tops;
+                let plain = tops
+                    .iter()
+                    .filter(|t| matches!(t, fsops::FinishedTop::Moved(_)))
+                    .count();
+                if tops
+                    .iter()
+                    .any(|t| matches!(t, fsops::FinishedTop::Moved(_)))
+                {
+                    let mut merges = earlier.iter();
+                    for top in tops {
+                        match top {
+                            fsops::FinishedTop::Moved(name) => {
+                                details.push(format!("{name} — moved"));
+                            }
+                            fsops::FinishedTop::Merge => {
+                                if let Some(level) = merges.next() {
+                                    details.extend(
+                                        level.moved_list.iter().map(|p| format!("{p} — moved")),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    for level in merges.chain(levels) {
+                        details.extend(level.moved_list.iter().map(|p| format!("{p} — moved")));
+                    }
+                } else {
+                    for level in earlier.iter().chain(levels) {
+                        details.extend(level.moved_list.iter().map(|p| format!("{p} — moved")));
+                    }
                 }
                 for level in levels {
                     details.extend(level.partly.iter().map(|p| format!("{p} — partly moved")));
@@ -553,6 +585,20 @@ impl Outcome {
                     format!("Cancelled merging {}", one.name)
                 } else {
                     format!("Cancelled merging {} folders", folders.len())
+                };
+                let text = if plain == 0 {
+                    text
+                } else {
+                    // "Moved 2 items, Merged beta: …" would shout; the
+                    // merge keeps its words after the moved count.
+                    let moved = format!("Moved {}", count(plain));
+                    if let Some(rest) = text.strip_prefix("Merged ") {
+                        format!("{moved}, merged {rest}")
+                    } else if let Some(rest) = text.strip_prefix("Cancelled merging ") {
+                        format!("{moved}, cancelled merging {rest}")
+                    } else {
+                        format!("{moved}, {text}")
+                    }
                 };
                 return Toast {
                     tone: "info",
@@ -890,6 +936,10 @@ pub fn run_asking(
         let until = std::time::Instant::now() + fsops::scan_budget();
         policy.expect(fsops::count_clashes(&src, &job.names, dest, until));
     }
+    // A copy on a local disk keeps what it lands across all its items,
+    // so a Cancel inside a later item takes back what earlier items
+    // added too. A phone keeps no record of the files copied onto it.
+    let copy_job = (job.kind == JobKind::Copy && !job.onto_media()).then(fsops::CopyJob::begin);
     // Deleting inside a trash's files/ also drops each item's trashinfo.
     let info_dir = match job.kind {
         JobKind::Delete => trash_of(&job.src, env),
@@ -909,8 +959,15 @@ pub fn run_asking(
             total,
             current: name.to_string_lossy().into_owned(),
         });
-        // Each item finishes once started; Cancel takes effect before the next.
+        // Each item finishes once started; the job's Cancel takes effect
+        // before the next, and what finished stays. Cancel in a clash
+        // dialog stops the item itself: a copy then takes back what it
+        // added, across the folders finished earlier in the job too,
+        // while a same-disk move keeps what already moved.
         let item = Cancel::new();
+        let merged_before = out.report.merged.len();
+        let finished_before = out.report.finished_merges.len();
+        let placed_before = out.report.placed.len();
         let result = match job.kind {
             JobKind::Copy | JobKind::Move => {
                 let mut opts = CopyOpts {
@@ -935,10 +992,42 @@ pub fn run_asking(
             JobKind::Restore => unreachable!("handled above"),
         };
         match result {
-            Ok(()) => out.done += 1,
+            Ok(()) => {
+                out.done += 1;
+                if job.kind == JobKind::Move {
+                    if out.report.finished_merges.len() > finished_before {
+                        out.report.finished_tops.push(fsops::FinishedTop::Merge);
+                    } else if out.report.merged.len() == merged_before
+                        && std::fs::symlink_metadata(job.src.join(name)).is_err()
+                    {
+                        // A plain file or a folder moved whole, under
+                        // its own name or a Keep both name.
+                        let landed = out
+                            .report
+                            .placed
+                            .get(placed_before)
+                            .unwrap_or(name)
+                            .to_string_lossy()
+                            .into_owned();
+                        out.report
+                            .finished_tops
+                            .push(fsops::FinishedTop::Moved(landed));
+                    }
+                }
+            }
             // Cancel in the conflict dialog stops the whole job.
             Err(Error::Cancelled) => {
                 out.cancelled = true;
+                // The cancelled item took back what it added; take back
+                // what the earlier items of this copy job added too.
+                if let (Some(_), Some(dest)) = (&copy_job, &dest) {
+                    fsops::undo_copy_job(dest, &mut out.report.leftovers);
+                    out.done = 0;
+                    // Nothing the job did is left to report: a special
+                    // file skipped inside a rolled-back folder was never
+                    // copied, and the folder it was headed for is gone.
+                    out.report.skipped.clear();
+                }
                 break;
             }
             Err(Error::NotRemovable(kept)) => out.refused.push((name.clone(), kept)),
