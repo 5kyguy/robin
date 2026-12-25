@@ -37,7 +37,7 @@ UI lives in `ui/*.slint` and is built with `slint-build`. The window loads JetBr
 
 ### Theme
 
-Designr's spec sets the path: `$XDG_CONFIG_HOME/r2-d2/theme.json`, defaulting to `~/.config/r2-d2/theme.json`, generated from R2-D2's `config/theme/palette.toml`. This replaces the earlier note that pointed at `$XDG_STATE_HOME/r2-d2/`. Robin reads the `dark` object only and ignores `light`. Missing keys fall back to the cyan reference values in the spec. A reload crossfades over 120ms.
+R2-D2's theme document is the source: `$XDG_STATE_HOME/r2-d2/theme.json`, defaulting to `~/.local/state/r2-d2/theme.json`, written when a live config sync selects a theme. It is the `skyguy-visual` v3 shape, so the dark roles sit under `colors.dark`; older flat and top-level `dark` shapes are still tolerated. Robin reads the dark roles only and ignores `light`. A missing document falls back to the White palette, the desktop's own fallback. A reload crossfades over 120ms.
 
 No chrome color is a literal hue. Rust computes every tint as a role plus alpha and passes the resulting colors into Slint. The spec's explicit exceptions stay exceptions: scrim `#000` at 60%, and the viewer canvas (black blended 70% toward `bg`). Charts use `accent` at the alphas in section 6, plus optional `deep` and `spark` when the theme provides them.
 

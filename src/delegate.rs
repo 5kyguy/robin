@@ -33,7 +33,15 @@ pub fn argv(kind: Handoff, target: &Path) -> Vec<OsString> {
     };
     let mut out = vec![OsString::from(program)];
     match kind {
-        Handoff::Terminal => {}
+        Handoff::Terminal => {
+            out.push(OsString::from("--dir"));
+            out.push(target.as_os_str().to_os_string());
+        }
+        Handoff::Share => {
+            let mode = if target.is_dir() { "folder" } else { "file" };
+            out.push(OsString::from(mode));
+            out.push(target.as_os_str().to_os_string());
+        }
         Handoff::Notify => {
             out.push(OsString::from("--"));
             out.push(target.as_os_str().to_os_string());
@@ -66,7 +74,14 @@ mod tests {
             assert!(!argv.iter().any(|arg| arg.to_string_lossy().contains('|')));
         }
         assert_eq!(argv(Handoff::Pdf, path)[0], "zathura");
-        assert_eq!(argv(Handoff::Terminal, path).len(), 1);
+        assert_eq!(
+            argv(Handoff::Terminal, path),
+            ["xdg-terminal-exec", "--dir", "/tmp/notes.pdf"]
+        );
+        assert_eq!(
+            argv(Handoff::Share, path),
+            ["r2-d2-cmd-share", "file", "/tmp/notes.pdf"]
+        );
         assert_eq!(argv(Handoff::CopyPath, path)[1], "/tmp/notes.pdf");
         assert_eq!(argv(Handoff::Default, path), ["xdg-open", "/tmp/notes.pdf"]);
     }

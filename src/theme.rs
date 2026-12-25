@@ -1,8 +1,11 @@
-//! Theme roles from R2-D2's `theme.json`.
+//! Theme roles from R2-D2's theme document.
 //!
-//! The file lives at `$XDG_CONFIG_HOME/r2-d2/theme.json` (default
-//! `~/.config/r2-d2/theme.json`). Only the dark roles are read. Every tint
-//! the UI uses is one of these roles with an alpha, computed here.
+//! The file lives at `$XDG_STATE_HOME/r2-d2/theme.json` (default
+//! `~/.local/state/r2-d2/theme.json`), written by the R2-D2 theme system
+//! when a live config sync selects a theme. The document is the
+//! `skyguy-visual` v3 shape: the roles sit under `colors.dark`. Only the
+//! dark roles are read. Every tint the UI uses is one of these roles with
+//! an alpha, computed here.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -93,6 +96,16 @@ impl Theme {
         ])
     }
 
+    /// Dark roles for the White accent in R2-D2's `palette.toml`. This is
+    /// the desktop fallback when a wallpaper cannot be read, and Robin's
+    /// fallback when `theme.json` is missing.
+    pub fn white() -> Self {
+        Self::from_hex([
+            "#0C0C0C", "#181818", "#4A4A4A", "#FFFFFF", "#0A0A0A", "#F7F7F7", "#A3A3A3", "#FF2A4A",
+            "#2A0008", "#FFB000", "#2A2100", "#E6E6E6", "#F7F7F7",
+        ])
+    }
+
     fn from_hex(values: [&str; 13]) -> Self {
         let color = |index: usize| Rgba::parse(values[index]).expect("built-in theme color");
         Self {
@@ -115,11 +128,23 @@ impl Theme {
     pub fn load_str(text: &str) -> Result<Self> {
         let value: Value =
             serde_json::from_str(text).map_err(|e| Error::Message(format!("theme.json: {e}")))?;
+        if let Some(contract) = value.get("contract").and_then(Value::as_str) {
+            if contract != "skyguy-visual" {
+                return Err(Error::Message(format!(
+                    "theme.json: contract {contract} is not skyguy-visual"
+                )));
+            }
+        }
+        // v3 documents nest the roles under `colors.dark`; older notes put
+        // `dark` at the top level or spelled it `Dark`. All three are read,
+        // in that order, so a flat document still works.
         let roles = value
-            .get("dark")
+            .get("colors")
+            .and_then(|colors| colors.get("dark"))
+            .or_else(|| value.get("dark"))
             .or_else(|| value.get("Dark"))
             .unwrap_or(&value);
-        let mut theme = Self::cyan();
+        let mut theme = Self::white();
         assign(&mut theme.bg, roles, "bg");
         assign(&mut theme.surface, roles, "surface");
         assign(&mut theme.line, roles, "line");
@@ -151,18 +176,21 @@ fn assign(slot: &mut Rgba, roles: &Value, key: &str) {
     }
 }
 
-/// `$XDG_CONFIG_HOME/r2-d2/theme.json`, else `~/.config/r2-d2/theme.json`.
-pub fn user_theme_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
+/// `$XDG_STATE_HOME/r2-d2/theme.json`, else `~/.local/state/r2-d2/theme.json`.
+pub fn state_theme_path() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| PathBuf::from(".config"));
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from(".local/state"));
     base.join("r2-d2").join("theme.json")
 }
 
+/// The desktop's theme document, or the White/monochrome fallback when
+/// R2-D2's state directory has none (no R2-D2, or no theme picked yet).
 pub fn load_user_or_default() -> Theme {
-    let path = user_theme_path();
-    Theme::load_path(&path).unwrap_or_else(|_| Theme::cyan())
+    let path = state_theme_path();
+    Theme::load_path(&path).unwrap_or_else(|_| Theme::white())
 }
 
 #[cfg(test)]
@@ -176,6 +204,32 @@ mod tests {
         assert_eq!(theme.accent, Rgba::rgb(0x00, 0xe5, 0xff));
         assert_eq!(theme.danger, Rgba::rgb(0xff, 0x2a, 0x4a));
         assert_eq!(theme.warning, Rgba::rgb(0xff, 0xb0, 0x00));
+    }
+
+    #[test]
+    fn white_matches_the_r2d2_fallback() {
+        let theme = Theme::white();
+        assert_eq!(theme.bg, Rgba::rgb(0x0c, 0x0c, 0x0c));
+        assert_eq!(theme.accent, Rgba::rgb(0xff, 0xff, 0xff));
+        assert_eq!(theme.surface, Rgba::rgb(0x18, 0x18, 0x18));
+        assert_eq!(theme.line, Rgba::rgb(0x4a, 0x4a, 0x4a));
+    }
+
+    #[test]
+    fn a_missing_document_falls_back_to_white() {
+        let root =
+            std::env::temp_dir().join(format!("robin-theme-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let had = std::env::var_os("XDG_STATE_HOME");
+        std::env::set_var("XDG_STATE_HOME", &root);
+        let theme = load_user_or_default();
+        match had {
+            Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+            None => std::env::remove_var("XDG_STATE_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(theme, Theme::white());
     }
 
     #[test]
@@ -193,12 +247,68 @@ mod tests {
         .unwrap();
         assert_eq!(theme.bg, Rgba::rgb(0x11, 0x11, 0x11));
         assert_eq!(theme.accent, Rgba::rgb(0xab, 0xcd, 0xef));
-        assert_eq!(theme.text, Theme::cyan().text);
+        assert_eq!(theme.text, Theme::white().text);
     }
 
     #[test]
     fn flat_object_works() {
         let theme = Theme::load_str(r##"{"surface":"#222222"}"##).unwrap();
         assert_eq!(theme.surface, Rgba::rgb(0x22, 0x22, 0x22));
+    }
+
+    /// The shape `r2-d2-theme-state activate` writes: `skyguy-visual` v3,
+    /// dark roles under `colors.dark`, plus a revision.
+    #[test]
+    fn the_v3_state_document_is_read() {
+        let theme = Theme::load_str(
+            r##"{
+              "colors": {
+                "dark": {
+                  "accent": "#FF2A4A", "bg": "#16080C", "danger": "#FF2A4A",
+                  "deep": "#C01030", "line": "#8A3040", "muted": "#E09AA6",
+                  "on_accent": "#2A0008", "on_danger": "#2A0008",
+                  "on_spark": "#042028", "on_warning": "#2A2100",
+                  "spark": "#00E5FF", "surface": "#261018", "text": "#FFE8EC",
+                  "warning": "#FFB000"
+                },
+                "light": {"bg": "#FAFAFA"}
+              },
+              "contract": "skyguy-visual",
+              "contract_version": 3,
+              "revision": "4e973a692edd249d",
+              "scheme": "fixed",
+              "source": "#FF2A4A",
+              "version": 3
+            }"##,
+        )
+        .unwrap();
+        assert_eq!(theme.bg, Rgba::rgb(0x16, 0x08, 0x0c));
+        assert_eq!(theme.accent, Rgba::rgb(0xff, 0x2a, 0x4a));
+        assert_eq!(theme.on_accent, Rgba::rgb(0x2a, 0x00, 0x08));
+        assert_eq!(theme.line, Rgba::rgb(0x8a, 0x30, 0x40));
+        assert_eq!(theme.deep, Rgba::rgb(0xc0, 0x10, 0x30));
+        assert_eq!(theme.spark, Rgba::rgb(0x00, 0xe5, 0xff));
+    }
+
+    #[test]
+    fn a_foreign_contract_is_rejected() {
+        let error = Theme::load_str(
+            r##"{"contract":"some-other-visual","colors":{"dark":{"bg":"#111111"}}}"##,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("skyguy-visual"), "{error}");
+    }
+
+    #[test]
+    fn the_theme_document_lives_in_the_state_directory() {
+        let path = state_theme_path();
+        assert!(path.ends_with(Path::new("r2-d2/theme.json")));
+        assert!(
+            !path
+                .components()
+                .any(|c| c.as_os_str() == ".config" || c.as_os_str() == ".local/share"),
+            "the consumer document is never in {path:?}"
+        );
     }
 }

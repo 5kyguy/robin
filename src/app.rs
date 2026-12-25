@@ -23,7 +23,7 @@ use crate::model::{Listing, Nav, SortDir, SortKey};
 use crate::ops::{self, Clipboard, Env, Job, JobKind, Mods, Op, Outcome, Progress, Trashed};
 use crate::safety::DirFd;
 use crate::toast::{Toast, ToastStack};
-use crate::{AppWindow, Columns, Error, GridLine, Mark, MarkRun, Result, Row};
+use crate::{AppWindow, Columns, Error, GridLine, Mark, MarkRun, Result, Row, Type};
 
 /// What the trash/delete dialog is asking about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,6 +268,8 @@ pub enum Action {
     MenuFocus,
     /// A line of the DEVICES menu was picked, by keyboard.
     DevicePick(usize),
+    /// Show the About dialog.
+    About,
 }
 
 /// The file right-click menu while it is open.
@@ -1985,7 +1987,7 @@ impl Controller {
                 Some(name) if self.dir.join(&name).is_dir() => {
                     Action::Navigate(self.dir.join(name))
                 }
-                Some(name) => self.open_viewer(&name),
+                Some(name) => self.open_item(&name),
                 None => Action::None,
             },
             keys::BACKSPACE => self.go_up(),
@@ -2063,6 +2065,17 @@ impl Controller {
     }
 
     /// The folder's own name, for the search field's scope label.
+    /// The bar's focused label: the viewed file, else the open folder.
+    pub fn window_title(&self) -> String {
+        if let Some(v) = &self.viewer {
+            return v.current().to_string_lossy().into_owned();
+        }
+        if self.env.home.as_deref() == Some(self.dir.as_path()) {
+            return "Home".into();
+        }
+        self.dir_name()
+    }
+
     pub fn dir_name(&self) -> String {
         self.dir
             .file_name()
@@ -2541,9 +2554,21 @@ impl Controller {
             .is_some_and(|n| self.entry(&n).is_some_and(|e| e.is_dir));
         let no_trash = !in_trash
             && (limits.no_trash || ops::trash_choice(&self.dir, &self.env) == TrashChoice::Ask);
+        let image = self
+            .file_menu
+            .as_ref()
+            .map(|m| m.target.clone())
+            .or_else(|| names.first().cloned())
+            .is_some_and(|n| {
+                matches!(
+                    crate::viewer::media(Path::new(&n)),
+                    Some(crate::viewer::Media::Image)
+                )
+            });
         crate::menus::FileCtx {
             count: names.len(),
             dir,
+            image,
             can_paste: self.clip.clip().is_some(),
             no_trash,
             in_trash,
@@ -2777,6 +2802,7 @@ impl Controller {
                 self.begin_dir_folder_size();
                 Action::Open(Dialog::Properties(self.folder_properties()))
             }
+            BgAct::About => Action::About,
         }
     }
 
@@ -3030,6 +3056,18 @@ impl Controller {
         match act {
             FileAct::Open => self.open_item(&target),
             FileAct::OpenWith => Action::ChooseApp(self.dir.join(&target)),
+            FileAct::Wallpaper => Action::Launch(crate::delegate::argv(
+                crate::delegate::Handoff::Wallpaper,
+                &self.dir.join(&target),
+            )),
+            FileAct::Annotate => Action::Launch(crate::delegate::argv(
+                crate::delegate::Handoff::Annotate,
+                &self.dir.join(&target),
+            )),
+            FileAct::Share => Action::Launch(crate::delegate::argv(
+                crate::delegate::Handoff::Share,
+                &self.dir.join(&target),
+            )),
             FileAct::Cut => {
                 self.clip.cut(&self.dir, self.names());
                 Action::Redraw
@@ -3077,10 +3115,7 @@ impl Controller {
     fn open_preferred(&self, path: &Path) -> Action {
         match crate::apps::preferred_argv(&self.env.apps, path) {
             Ok(Some(argv)) => Action::Launch(argv),
-            Ok(None) => Action::Launch(crate::delegate::argv(
-                crate::delegate::Handoff::Default,
-                path,
-            )),
+            Ok(None) => Action::Launch(open_argv(path)),
             Err((app, why)) => Action::Danger(open_with::failed_text(
                 &path.file_name().unwrap_or_default().to_string_lossy(),
                 &app,
@@ -3642,6 +3677,14 @@ struct State {
     fallback: Option<crate::watch::Fallback>,
     debounce: crate::model::Debounce,
     watch_timer: slint::Timer,
+    /// The theme now on the window; compared against the document on
+    /// every reload so an unchanged theme never restarts the crossfade.
+    theme: crate::theme::Theme,
+    /// Live theme follow: the watch on R2-D2's state directory, where
+    /// `theme.json` lands when a live config sync selects a theme.
+    theme_watch: Option<crate::watch::Watch>,
+    /// Next slow reread of the theme document when it can't be watched.
+    theme_poll: std::time::Instant,
     /// The last reread error shown, so it isn't repeated every tick.
     read_error: Option<String>,
     /// Paths another app dropped on the window, each with the folder that
@@ -3689,6 +3732,15 @@ struct State {
     marks_model: RefCell<Option<Rc<VecModel<Mark>>>>,
     grid_model: RefCell<Option<Rc<VecModel<GridLine>>>>,
     row_fill_queued: std::cell::Cell<bool>,
+    /// Held for the process lifetime so a second launch can forward.
+    lock: Option<crate::instance::Lock>,
+    /// A file to select or open once the folder has listed.
+    pending: Option<Pending>,
+    /// The About dialog is open.
+    about: bool,
+    text_scale: f32,
+    reduce_motion: bool,
+    desktop_poll: std::time::Instant,
     /// The job on the job thread, so eject can tell whether it writes to
     /// (or reads from) the drive.
     running: Option<Job>,
@@ -5865,33 +5917,69 @@ pub struct Launch {
     pub prefs: Option<PathBuf>,
     /// Removable drives: UDisks2, a fake in renders, or none.
     pub devices: Option<Arc<dyn crate::devices::DeviceBackend>>,
+    /// A file to select or open once the startup folder has listed.
+    pub pending: Option<Pending>,
+}
+
+/// What a launch or `--select` should do once the folder has listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pending {
+    Select(OsString),
+    Open(OsString),
 }
 
 impl Launch {
-    /// The interactive app: the system's home and trash, cyan, comfortable.
+    /// The interactive app: the system's home and trash, the desktop's
+    /// theme (White when R2-D2's state directory has none), comfortable.
     pub fn system(dir: PathBuf) -> Self {
         let env = Env::from_system();
         Self {
             prefs: crate::prefs::ViewPrefs::path(env.config_dir()),
             dir,
             env,
-            theme: crate::theme::Theme::cyan(),
+            theme: crate::theme::load_user_or_default(),
             compact: false,
             clock: None,
             mounts: std::sync::Arc::new(crate::mounts::SystemMounts),
             devices: crate::devices::from_env(),
+            pending: None,
         }
     }
 }
 
 pub fn run(dir: PathBuf) -> Result<i32> {
+    run_with(Launch::system(dir))
+}
+
+pub fn run_with(launch: Launch) -> Result<i32> {
     // set_xdg_app_id answers NoPlatform until a backend exists, and the
     // winit backend bakes the id into the window at creation: taskbars,
     // window rules, and the desktop entry's StartupWMClass match on it.
     // The render harnesses select their backend first and set it there.
+    // Without a runtime directory there is no socket: this window is
+    // on its own, and nothing is forwarded.
+    let sock = crate::instance::runtime_socket();
+    let lock = match sock.as_deref().map(crate::instance::Lock::acquire) {
+        None => None,
+        Some(Ok(lock)) => Some(lock),
+        Some(Err(_)) => {
+            let request = match &launch.pending {
+                Some(Pending::Select(name)) => {
+                    crate::instance::Request::Select(launch.dir.join(name))
+                }
+                Some(Pending::Open(name)) => crate::instance::Request::Open(launch.dir.join(name)),
+                None => crate::instance::Request::Open(launch.dir.clone()),
+            };
+            if crate::instance::forward(&request) {
+                return Ok(0);
+            }
+            return Err(Error::Message("robin is already running".into()));
+        }
+    };
     let _ = slint::BackendSelector::new().select();
     slint::set_xdg_app_id("dev.skyguy.robin").map_err(|e| Error::Message(e.to_string()))?;
-    let ui = build(Launch::system(dir))?;
+    let ui = build(launch)?;
+    with_state(|_, st| st.borrow_mut().lock = lock);
     ui.show().map_err(|e| Error::Message(e.to_string()))?;
     slint::run_event_loop().map_err(|e| Error::Message(e.to_string()))?;
     // Remember where a playing file was left.
@@ -5900,17 +5988,33 @@ pub fn run(dir: PathBuf) -> Result<i32> {
 }
 
 pub fn apply_theme(ui: &AppWindow, theme: &crate::theme::Theme) {
-    ui.set_bg(theme.bg.to_slint());
-    ui.set_surface(theme.surface.to_slint());
-    ui.set_text(theme.text.to_slint());
-    ui.set_muted(theme.muted.to_slint());
-    ui.set_accent(theme.accent.to_slint());
-    ui.set_on_accent(theme.on_accent.to_slint());
-    ui.set_line(theme.line.to_slint());
-    ui.set_danger(theme.danger.to_slint());
-    ui.set_on_danger(theme.on_danger.to_slint());
-    ui.set_warning(theme.warning.to_slint());
-    ui.set_on_warning(theme.on_warning.to_slint());
+    ui.set_bg_in(theme.bg.to_slint());
+    ui.set_surface_in(theme.surface.to_slint());
+    ui.set_text_in(theme.text.to_slint());
+    ui.set_muted_in(theme.muted.to_slint());
+    ui.set_accent_in(theme.accent.to_slint());
+    ui.set_on_accent_in(theme.on_accent.to_slint());
+    ui.set_line_in(theme.line.to_slint());
+    ui.set_danger_in(theme.danger.to_slint());
+    ui.set_on_danger_in(theme.on_danger.to_slint());
+    ui.set_warning_in(theme.warning.to_slint());
+    ui.set_on_warning_in(theme.on_warning.to_slint());
+    // The mirrors are lazy: read each once so the change lands now. While
+    // `harness` is set (startup, render frames) the 0ms duration makes
+    // this a jump to the target; live, it starts the 120ms crossfade.
+    let _ = (
+        ui.get_bg(),
+        ui.get_surface(),
+        ui.get_text(),
+        ui.get_muted(),
+        ui.get_accent(),
+        ui.get_on_accent(),
+        ui.get_line(),
+        ui.get_danger(),
+        ui.get_on_danger(),
+        ui.get_warning(),
+        ui.get_on_warning(),
+    );
 }
 
 /// Make the window and wire every callback, with the startup read
@@ -5921,6 +6025,18 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
     apply_theme(&ui, &launch.theme);
     ui.set_harness(false);
     ui.set_compact(launch.compact);
+    // Renders stay at the default text size with motion on, whatever the
+    // desktop says.
+    let (scale, reduce) = if SCRIPTED.with(|s| s.get()) {
+        (1.0, false)
+    } else {
+        (
+            crate::desktop::text_scale(),
+            crate::desktop::reduce_motion(),
+        )
+    };
+    ui.global::<Type>().set_scale(scale);
+    ui.set_reduce_motion(reduce);
     let cache_dir = launch.env.cache_dir();
     let mut ctl = Controller::new(launch.dir, launch.env);
     ctl.compact = launch.compact;
@@ -5951,6 +6067,15 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         fallback: None,
         debounce: debounce(),
         watch_timer: slint::Timer::default(),
+        theme: launch.theme.clone(),
+        // Watching fails when the state directory doesn't exist yet (no
+        // R2-D2); the slow poll in `poll_theme` still picks the document
+        // up if one appears.
+        theme_watch: crate::theme::state_theme_path()
+            .parent()
+            .filter(|dir| dir.is_dir())
+            .and_then(|dir| crate::watch::Watch::new(dir).ok()),
+        theme_poll: std::time::Instant::now() + crate::watch::SLOW_POLL,
         read_error: None,
         dropped: Rc::default(),
         drop_dest: Rc::default(),
@@ -5978,6 +6103,12 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         marks_model: RefCell::new(None),
         grid_model: RefCell::new(None),
         row_fill_queued: std::cell::Cell::new(false),
+        lock: None,
+        pending: launch.pending,
+        about: false,
+        text_scale: scale,
+        reduce_motion: reduce,
+        desktop_poll: std::time::Instant::now() + Duration::from_secs(2),
         running: None,
         dev: Devices {
             backend: launch.devices,
@@ -6043,6 +6174,9 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         move || {
             if let Some(ui) = w.upgrade() {
                 poll_watch(&ui, &st);
+                poll_theme(&ui, &st);
+                poll_desktop(&ui, &st);
+                poll_instance(&ui, &st);
             }
         },
     );
@@ -6265,12 +6399,29 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
                 },
             });
         }
+        if st.borrow().about {
+            if text == keys::ESCAPE || text == keys::RETURN {
+                st.borrow_mut().about = false;
+                if let Some(ui) = w.upgrade() {
+                    apply(&ui, &st, Action::Redraw);
+                }
+            }
+            return true;
+        }
         let action = st.borrow_mut().ctl.key_mods(&text, ctrl, shift, alt);
         let handled = action != Action::None;
         if let Some(ui) = w.upgrade() {
             apply(&ui, &st, action);
         }
         handled
+    });
+    let w = ui.as_weak();
+    let st = state.clone();
+    ui.on_about_close(move || {
+        st.borrow_mut().about = false;
+        if let Some(ui) = w.upgrade() {
+            apply(&ui, &st, Action::Redraw);
+        }
     });
     let w = ui.as_weak();
     let st = state.clone();
@@ -6360,7 +6511,7 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         let row = st.borrow().ctl.row_name(index.max(0) as usize);
         let action = match row {
             Some((name, true)) => Action::Navigate(st.borrow().ctl.dir.join(name)),
-            Some((name, false)) => st.borrow_mut().ctl.open_viewer(&name),
+            Some((name, false)) => st.borrow_mut().ctl.open_item(&name),
             None => Action::None,
         };
         if let Some(ui) = w.upgrade() {
@@ -6615,6 +6766,18 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         let Some(ui) = w2.upgrade() else { return };
         blur_rename(&ui, &st2);
         let action = st2.borrow_mut().ctl.open_background_menu(x, y);
+        apply(&ui, &st2, action);
+    });
+    let (w2, st2) = (ui.as_weak(), state.clone());
+    // The top bar's ⋯ opens the background menu under it.
+    ui.on_overflow_menu(move || {
+        let Some(ui) = w2.upgrade() else { return };
+        blur_rename(&ui, &st2);
+        let width = ui.window().size().width as f32 / ui.window().scale_factor();
+        let action = st2
+            .borrow_mut()
+            .ctl
+            .open_background_menu((width - 260.0).max(8.0), 48.0);
         apply(&ui, &st2, action);
     });
     let (w2, st2) = (ui.as_weak(), state.clone());
@@ -7100,6 +7263,40 @@ fn poll_watch(ui: &AppWindow, st: &Shared) {
     }
 }
 
+/// The theme to switch to when the document at `path` differs from
+/// `current`; a missing, unreadable or foreign document keeps the look.
+fn theme_update(current: &crate::theme::Theme, path: &Path) -> Option<crate::theme::Theme> {
+    let next = crate::theme::Theme::load_path(path).ok()?;
+    (next != *current).then_some(next)
+}
+
+/// Live follow of the desktop theme. The watch on the state directory
+/// fires on any event (the document is replaced atomically, which the
+/// directory watch sees); without one, the document is reread on the
+/// same slow poll an unwatchable folder gets. A changed theme crossfades
+/// in; an unchanged one is left alone so the fade never restarts.
+fn poll_theme(ui: &AppWindow, st: &Shared) {
+    let now = std::time::Instant::now();
+    let mut s = st.borrow_mut();
+    let due = match &s.theme_watch {
+        Some(w) => w.pending(),
+        None => {
+            let due = now >= s.theme_poll;
+            if due {
+                s.theme_poll = now + crate::watch::SLOW_POLL;
+            }
+            due
+        }
+    };
+    if due {
+        let path = crate::theme::state_theme_path();
+        if let Some(theme) = theme_update(&s.theme, &path) {
+            s.theme = theme.clone();
+            apply_theme(ui, &theme);
+        }
+    }
+}
+
 /// Run a read on a worker thread and land it on the UI thread as soon as
 /// it finishes.
 fn start_read(ticket: Option<ReadTicket>) {
@@ -7232,8 +7429,14 @@ fn landed(ui: &AppWindow, st: &Shared, read: ReadResult) {
                 }
             }
             start_side(&mut s);
+            let pending_action = take_pending(&mut s);
             let (list_y, grid_y) = (ui.get_list_scroll(), ui.get_grid_scroll());
             redraw(ui, &s);
+            if let Some(action) = pending_action {
+                drop(s);
+                apply(ui, st, action);
+                return;
+            }
             if moved {
                 ui.set_list_scroll(0.0);
                 ui.set_grid_scroll(0.0);
@@ -9636,10 +9839,15 @@ fn redraw(ui: &AppWindow, s: &State) {
             ui.set_overlay("menu-device".into());
         }
         None if ctl.searching => ui.set_overlay("search".into()),
+        None if s.about => ui.set_overlay("about".into()),
         None => ui.set_overlay(SharedString::new()),
     }
     sync_rename(ui, s);
     reveal(ui, s);
+    ui.set_window_title(ctl.window_title().into());
+    if s.lock.is_some() {
+        crate::desktop::publish_cwd(&ctl.dir);
+    }
 }
 
 /// The open menu's highlight: which line has focus, and the submenu
@@ -10029,6 +10237,10 @@ fn apply(ui: &AppWindow, st: &Shared, action: Action) {
         Action::Rename { dir, from, to } => rename_async(ui, st, dir, from, to),
         Action::RenameUi => sync_rename(ui, &st.borrow()),
         Action::CopyPaths(paths) => copy_paths(ui, st, paths),
+        Action::About => {
+            st.borrow_mut().about = true;
+            redraw(ui, &st.borrow());
+        }
         Action::Answer(choice) => {
             if let Some(tx) = st.borrow_mut().reply.take() {
                 let _ = tx.send(choice);
@@ -10783,13 +10995,151 @@ pub fn set_toast_rows(ui: &AppWindow, d: &DetailRows) {
     ))));
 }
 
-pub fn start_dir(arg: Option<&Path>) -> PathBuf {
-    match arg {
-        Some(p) => p.to_path_buf(),
-        None => std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| "/".into()),
+/// argv for a file Robin does not show itself and has no saved or
+/// desktop default for: PDFs to Zathura, archives to File Roller,
+/// anything else to `xdg-open`.
+fn open_argv(path: &Path) -> Vec<OsString> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let kind = match ext.as_str() {
+        "pdf" => crate::delegate::Handoff::Pdf,
+        "zip" | "tar" | "gz" | "zst" | "xz" | "bz2" | "7z" | "rar" | "tgz" => {
+            crate::delegate::Handoff::Archive
+        }
+        _ => crate::delegate::Handoff::Default,
+    };
+    crate::delegate::argv(kind, path)
+}
+
+/// Select (or open) the file a launch or a forwarded request named, once
+/// its folder has listed.
+fn take_pending(s: &mut State) -> Option<Action> {
+    if !s.ctl.loaded {
+        return None;
     }
+    let pending = s.pending.clone()?;
+    let name = match &pending {
+        Pending::Select(name) | Pending::Open(name) => name.clone(),
+    };
+    let present = s.ctl.listing.entries().iter().any(|e| e.name == name);
+    s.pending = None;
+    if !present {
+        return None;
+    }
+    s.ctl.listing.select_only(name.clone());
+    match pending {
+        Pending::Select(_) => None,
+        Pending::Open(_) => Some(s.ctl.open_item(&name)),
+    }
+}
+
+fn raise_window(ui: &AppWindow) {
+    let _ = ui.show();
+    ui.window().set_minimized(false);
+}
+
+/// Follow the desktop's text-size knob and reduced-motion setting,
+/// re-read every 2s.
+fn poll_desktop(ui: &AppWindow, st: &Shared) {
+    let now = std::time::Instant::now();
+    if SCRIPTED.with(|s| s.get()) || now < st.borrow().desktop_poll {
+        return;
+    }
+    let scale = crate::desktop::text_scale();
+    let reduce = crate::desktop::reduce_motion();
+    let mut s = st.borrow_mut();
+    s.desktop_poll = now + Duration::from_secs(2);
+    let changed = (s.text_scale - scale).abs() > f32::EPSILON || s.reduce_motion != reduce;
+    s.text_scale = scale;
+    s.reduce_motion = reduce;
+    drop(s);
+    if changed {
+        ui.global::<Type>().set_scale(scale);
+        ui.set_reduce_motion(reduce);
+        redraw(ui, &st.borrow());
+    }
+}
+
+/// Requests a second launch forwarded to this window.
+fn poll_instance(ui: &AppWindow, st: &Shared) {
+    loop {
+        let request = {
+            let s = st.borrow();
+            let Some(lock) = s.lock.as_ref() else {
+                return;
+            };
+            match lock.poll() {
+                Ok(Some(request)) => request,
+                _ => return,
+            }
+        };
+        handle_request(ui, st, request);
+    }
+}
+
+fn handle_request(ui: &AppWindow, st: &Shared, request: crate::instance::Request) {
+    raise_window(ui);
+    match request {
+        crate::instance::Request::Raise => {}
+        crate::instance::Request::Open(path) => follow_path(ui, st, &path, false),
+        crate::instance::Request::Select(path) => follow_path(ui, st, &path, true),
+    }
+}
+
+fn follow_path(ui: &AppWindow, st: &Shared, path: &Path, select: bool) {
+    let (dir, pending) = start_at(Some(path), select);
+    let same = st.borrow().ctl.dir == dir;
+    {
+        let mut s = st.borrow_mut();
+        s.pending = pending;
+        s.about = false;
+    }
+    if same {
+        if st.borrow().ctl.loaded {
+            let action = take_pending(&mut st.borrow_mut());
+            match action {
+                Some(action) => apply(ui, st, action),
+                None => redraw(ui, &st.borrow()),
+            }
+        }
+        return;
+    }
+    apply(ui, st, Action::Navigate(dir));
+}
+
+pub fn start_dir(arg: Option<&Path>) -> PathBuf {
+    start_at(arg, false).0
+}
+
+/// Folder to open, and a file to select or open once it has listed.
+/// `robin photo.jpg` (a MIME launch) opens the parent and the viewer.
+pub fn start_at(arg: Option<&Path>, select: bool) -> (PathBuf, Option<Pending>) {
+    let home = || {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/".into())
+    };
+    let Some(path) = arg else {
+        return (home(), None);
+    };
+    if path.is_file() {
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_os_string();
+        let pending = if select {
+            Pending::Select(name)
+        } else {
+            Pending::Open(name)
+        };
+        return (dir, Some(pending));
+    }
+    (path.to_path_buf(), None)
 }
 
 #[cfg(test)]
@@ -10836,6 +11186,108 @@ mod tests {
 
     use super::*;
     use std::fs;
+
+    /// A v3 `skyguy-visual` document with a red dark palette, as
+    /// `r2-d2-theme-state activate` writes it.
+    fn red_theme_json() -> String {
+        r##"{"colors":{"dark":{"accent":"#FF2A4A","bg":"#16080C","surface":"#261018",
+        "text":"#FFE8EC","muted":"#E09AA6","line":"#8A3040","on_accent":"#2A0008",
+        "danger":"#FF2A4A","on_danger":"#2A0008","warning":"#FFB000","on_warning":"#2A2100",
+        "deep":"#C01030","spark":"#00E5FF","on_spark":"#042028"},"light":{}},
+        "contract":"skyguy-visual","version":3,"source":"#FF2A4A"}"##
+            .chars()
+            .filter(|c| *c != '\n')
+            .collect()
+    }
+
+    #[test]
+    fn a_changed_theme_document_is_picked_up_once() {
+        let root = std::env::temp_dir().join(format!("robin-theme-doc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("theme.json");
+        fs::write(&path, red_theme_json()).unwrap();
+
+        let cyan = crate::theme::Theme::cyan();
+        let next = theme_update(&cyan, &path).expect("the red document differs from cyan");
+        assert_eq!(next.accent, crate::theme::Rgba::rgb(0xff, 0x2a, 0x4a));
+        assert_eq!(next.bg, crate::theme::Rgba::rgb(0x16, 0x08, 0x0c));
+        assert_eq!(
+            theme_update(&next, &path),
+            None,
+            "an unchanged document does not restart the crossfade"
+        );
+
+        fs::write(&path, r#"{"contract":"other"}"#).unwrap();
+        assert_eq!(
+            theme_update(&next, &path),
+            None,
+            "a foreign document is ignored"
+        );
+
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            theme_update(&next, &path),
+            None,
+            "a missing document is ignored"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_cyan_document_is_not_a_reload_of_cyan() {
+        let root = std::env::temp_dir().join(format!("robin-theme-same-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("theme.json");
+        fs::write(
+            &path,
+            r##"{"colors":{"dark":{"accent":"#00E5FF","bg":"#061216","surface":"#0E1E26",
+            "text":"#E7FBFF","muted":"#7EC8D4","line":"#1E6A78","on_accent":"#042028",
+            "danger":"#FF2A4A","on_danger":"#FFF5F6","warning":"#FFB000","on_warning":"#1A1200",
+            "deep":"#031014","spark":"#7AF7FF"},"light":{}},
+            "contract":"skyguy-visual","version":3,"source":"#00E5FF"}"##
+                .chars()
+                .filter(|c| *c != '\n')
+                .collect::<String>(),
+        )
+        .unwrap();
+        assert_eq!(
+            theme_update(&crate::theme::Theme::cyan(), &path),
+            None,
+            "the document spells the reference cyan theme; nothing to apply"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The startup chain: the desktop's document, through
+    /// `Launch::system`, to the theme a window would open in. `build`
+    /// itself isn't driven here: winit allows one event loop per process,
+    /// and `tests/real_render.rs` already exercises the window through the
+    /// real binary. `XDG_STATE_HOME` is process-global, so this test owns
+    /// it briefly.
+    #[test]
+    fn the_window_opens_in_the_desktops_theme() {
+        let root = std::env::temp_dir().join(format!("robin-theme-live-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("Pictures");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(root.join("r2-d2")).unwrap();
+        fs::write(root.join("r2-d2/theme.json"), red_theme_json()).unwrap();
+        let had = std::env::var_os("XDG_STATE_HOME");
+        std::env::set_var("XDG_STATE_HOME", &root);
+        let launch = Launch::system(dir);
+        match had {
+            Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+            None => std::env::remove_var("XDG_STATE_HOME"),
+        }
+        assert_eq!(launch.theme.bg, crate::theme::Rgba::rgb(0x16, 0x08, 0x0c));
+        assert_eq!(
+            launch.theme.accent,
+            crate::theme::Rgba::rgb(0xff, 0x2a, 0x4a)
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     fn setup(label: &str) -> Controller {
         let root = std::env::temp_dir().join(format!("robin-app-{label}-{}", std::process::id()));
@@ -11656,7 +12108,8 @@ mod tests {
         fs::write(c.dir.join("notes.txt"), b"n").unwrap();
         c.reload().unwrap();
         select(&mut c, "notes.txt");
-        assert_eq!(c.key(keys::RETURN, false, false), Action::None, "not media");
+        let want = Action::Launch(vec!["xdg-open".into(), c.dir.join("notes.txt").into()]);
+        assert_eq!(c.key(keys::RETURN, false, false), want, "not media");
         assert!(c.viewer.is_none());
         select(&mut c, "a.jpg");
         assert_eq!(c.key(keys::RETURN, false, false), Action::Redraw);
@@ -15014,10 +15467,11 @@ mod tests {
         let mut c = setup("menu-wrap");
         select(&mut c, "a.jpg");
         press(&mut c, keys::MENU);
-        // Open · Open with… · ─ · Cut · Copy · Paste (greyed: nothing to
-        // paste) · Rename · ─ · Move to Trash · ─ · Copy path · Properties
+        // Open · Open with… · Set as wallpaper · Annotate · Share · ─ ·
+        // Cut · Copy · Paste (greyed: nothing to paste) · Rename · ─ ·
+        // Move to Trash · ─ · Copy path · Properties
         let mut seen = vec![focused_label(&c).unwrap()];
-        for _ in 0..9 {
+        for _ in 0..12 {
             assert_eq!(press(&mut c, keys::DOWN), Action::MenuFocus);
             seen.push(focused_label(&c).unwrap());
         }
@@ -15026,6 +15480,9 @@ mod tests {
             [
                 "Open",
                 "Open with…",
+                "Set as wallpaper",
+                "Annotate",
+                "Share",
                 "Cut",
                 "Copy",
                 "Rename",
@@ -15532,5 +15989,32 @@ mod tests {
             "New file 3"
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_argument_opens_its_parent_and_remembers_the_name() {
+        let dir = std::env::temp_dir().join(format!("robin-start-at-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("notes.txt");
+        fs::write(&file, b"n").unwrap();
+        let (got, pending) = start_at(Some(&file), true);
+        assert_eq!(got, dir);
+        assert_eq!(pending, Some(Pending::Select("notes.txt".into())));
+        let (_, pending) = start_at(Some(&file), false);
+        assert_eq!(pending, Some(Pending::Open("notes.txt".into())));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn return_on_a_pdf_hands_it_to_zathura() {
+        let mut c = setup("open-pdf");
+        fs::write(c.dir.join("manual.pdf"), b"%").unwrap();
+        c.reload().unwrap();
+        select(&mut c, "manual.pdf");
+        assert_eq!(
+            c.key(keys::RETURN, false, false),
+            Action::Launch(vec!["zathura".into(), c.dir.join("manual.pdf").into()])
+        );
     }
 }
