@@ -9,7 +9,7 @@ Pushing a `v*` tag whose version matches `Cargo.toml` makes CI build the
 release tarball and publish the GitHub Release; see the
 [Releases page](https://github.com/5kyguy/robin/releases).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-27
 
 ### Added
 
