@@ -181,6 +181,7 @@ pub fn known(view: &str) -> bool {
             | "rename-invalid"
             | "rename-grid"
             | "properties"
+            | "about"
             | "open-with"
             | "open-with-search"
             | "open-with-empty"
@@ -271,6 +272,7 @@ pub fn paint(view: &str, theme: &Theme, size: (u32, u32), out: &Path) -> Result<
     let _ = slint::set_xdg_app_id("dev.skyguy.robin");
     let ui = AppWindow::new().map_err(|e| Error::Message(e.to_string()))?;
     crate::app::apply_theme(&ui, theme);
+    ui.set_about_version(format!("v{}", env!("CARGO_PKG_VERSION")).into());
     if view == "harness" {
         ui.set_harness(true);
         ui.set_label("harness".into());
@@ -573,6 +575,7 @@ fn apply_scene(ui: &AppWindow, view: &str) {
             | "device-unlock-error"
             | "dialog-tab-unlock" => "unlock",
             "shortcuts-browser" | "shortcuts-viewer" => "shortcuts",
+            "about" => "about",
             _ => "",
         }
         .into(),

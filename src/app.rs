@@ -6023,6 +6023,7 @@ pub fn apply_theme(ui: &AppWindow, theme: &crate::theme::Theme) {
 pub fn build(launch: Launch) -> Result<AppWindow> {
     let ui = AppWindow::new().map_err(|e| Error::Message(e.to_string()))?;
     apply_theme(&ui, &launch.theme);
+    ui.set_about_version(format!("v{}", env!("CARGO_PKG_VERSION")).into());
     ui.set_harness(false);
     ui.set_compact(launch.compact);
     // Renders stay at the default text size with motion on, whatever the
@@ -6422,6 +6423,11 @@ pub fn build(launch: Launch) -> Result<AppWindow> {
         if let Some(ui) = w.upgrade() {
             apply(&ui, &st, Action::Redraw);
         }
+    });
+    ui.on_about_open(move |url| {
+        let _ = std::process::Command::new("xdg-open")
+            .arg(url.as_str())
+            .spawn();
     });
     let w = ui.as_weak();
     let st = state.clone();

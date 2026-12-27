@@ -26,4 +26,7 @@ package() {
   cd "$pkgname-$pkgver"
   install -Dm755 "target/release/robin" "$pkgdir/usr/bin/robin"
   install -Dm644 packaging/robin.desktop "$pkgdir/usr/share/applications/dev.skyguy.robin.desktop"
+  install -Dm644 assets/icons/robin-16.png "$pkgdir/usr/share/icons/hicolor/16x16/apps/robin.png"
+  install -Dm644 assets/icons/robin-48.png "$pkgdir/usr/share/icons/hicolor/48x48/apps/robin.png"
+  install -Dm644 assets/icons/robin-128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/robin.png"
 }

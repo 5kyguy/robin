@@ -1785,9 +1785,13 @@ export component AppWindow inherits Window {
     callback parked-more-collapse();
     // Close the About dialog.
     callback about-close();
+    // Open a link from About, such as the repository.
+    callback about-open(string);
+    in property <string> about-version: "v0.1.1";
     forward-focus: keys;
 
     title: window-title;
+    icon: @image-url("../assets/icons/robin-64.png");
     // The smallest window every view is laid out for (DESIGN §2,
     // Resizing). The harness frame is a theme swatch, not a view.
     min-width: harness ? 0px : 480px;
@@ -5763,36 +5767,111 @@ export component AppWindow inherits Window {
         }
     }
 
-    if !harness && overlay == "about": Rectangle {
+    if !harness && overlay == "about": about-scrim := Rectangle {
         background: #000000.with-alpha(0.6);
         TouchArea { clicked => { root.about-close(); } }
-        Rectangle {
+        about-card := Rectangle {
             width: min(440px, parent.width - 32px);
-            height: min(220px, parent.height - 32px);
+            height: min(about-body.preferred-height + 72px, parent.height - 32px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: surface;
             border-radius: 10px;
             border-width: 1px;
             border-color: hairline;
+            clip: true;
             TouchArea { }
-            VerticalLayout {
-                padding: 20px;
-                spacing: 8px;
-                Text { text: "Robin"; font-size: (13px) * Type.scale; font-weight: 700; color: text; }
-                Text { text: "File manager and media viewer for the R2-D2 desktop."; font-size: (12px) * Type.scale; color: muted; wrap: word-wrap; }
-                Text { text: "Theme follows R2-D2 and is not configurable here."; font-size: (12px) * Type.scale; color: muted; wrap: word-wrap; }
-                Rectangle { vertical-stretch: 1; }
-                HorizontalLayout {
-                    alignment: end;
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: min(about-body.preferred-height + 20px, about-scrim.height - 92px);
+                clip: true;
+                Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    viewport-height: about-body.preferred-height + 20px;
+                    about-body := VerticalLayout {
+                    padding: 20px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+                    alignment: start;
                     Rectangle {
-                        width: 88px;
-                        height: 32px;
-                        border-radius: 6px;
-                        background: accent;
-                        Text { text: "Close"; font-size: (12px) * Type.scale; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
-                        TouchArea { clicked => { root.about-close(); } }
+                        width: 64px;
+                        height: 64px;
+                        // Faint white plate. The mark's pixels stay the source ink.
+                        background: #ffffff.with-alpha(0.72);
+                        Image {
+                            x: 8px;
+                            y: 8px;
+                            width: 48px;
+                            height: 48px;
+                            source: @image-url("../assets/icons/robin-48.png");
+                            image-fit: fill;
+                            image-rendering: pixelated;
+                        }
                     }
+                    Text { text: "About Robin"; font-size: (13px) * Type.scale; font-weight: 700; color: text; }
+                    Text {
+                        text: "Robin is the file manager and media viewer for the R2-D2 desktop. It browses folders, shows pictures, and plays video and audio in the same window.";
+                        font-size: (12px) * Type.scale;
+                        color: muted;
+                        wrap: word-wrap;
+                    }
+                    Text { text: "WHAT YOU GET"; font-size: (11px) * Type.scale; font-weight: 700; letter-spacing: 1px; color: muted; }
+                    Text { text: "List and grid browsing, search, and the sidebar places"; font-size: (12px) * Type.scale; color: text; wrap: word-wrap; }
+                    Text { text: "Picture viewing, including HEIC and RAW previews"; font-size: (12px) * Type.scale; color: text; wrap: word-wrap; }
+                    Text { text: "Video and audio playback in the window"; font-size: (12px) * Type.scale; color: text; wrap: word-wrap; }
+                    Text { text: "Copy, move, rename, and trash. Theme, text size, and reduced motion follow R2-D2."; font-size: (12px) * Type.scale; color: text; wrap: word-wrap; }
+                    Text { text: root.about-version; font-size: (12px) * Type.scale; color: muted; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        Text { text: "GitHub Repo:"; font-size: (12px) * Type.scale; color: muted; vertical-alignment: center; }
+                        Rectangle {
+                            width: repo-link.preferred-width;
+                            height: 18px;
+                            repo-link := Text {
+                                text: "5kyguy/robin";
+                                font-size: (12px) * Type.scale;
+                                color: accent;
+                                vertical-alignment: center;
+                            }
+                            TouchArea { clicked => { root.about-open("https://github.com/5kyguy/robin"); } }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        Text { text: "Made by"; font-size: (12px) * Type.scale; color: muted; vertical-alignment: center; }
+                        Rectangle {
+                            width: credit-link.preferred-width;
+                            height: 18px;
+                            credit-link := Text {
+                                text: "5kyguy";
+                                font-size: (12px) * Type.scale;
+                                color: accent;
+                                vertical-alignment: center;
+                            }
+                            TouchArea { clicked => { root.about-open("https://github.com/5kyguy"); } }
+                        }
+                    }
+                }
+                }
+            }
+            HorizontalLayout {
+                x: 20px;
+                y: min(about-body.preferred-height + 20px, about-scrim.height - 84px);
+                width: parent.width - 40px;
+                height: 32px;
+                alignment: end;
+                Rectangle {
+                    width: 88px;
+                    height: 32px;
+                    border-radius: 6px;
+                    background: accent;
+                    Text { text: "Close"; font-size: (12px) * Type.scale; color: on-accent; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { clicked => { root.about-close(); } }
                 }
             }
         }

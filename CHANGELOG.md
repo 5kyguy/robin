@@ -17,6 +17,7 @@ release tarball and publish the GitHub Release; see the
 - A second launch talks to the running window: a plain start raises it, a path opens it, and `--select` reveals a file.
 - Context menus offer the R2-D2 handoffs: wallpaper, share, annotate, open terminal here, and About (theme follows R2-D2).
 - Enter on a PDF opens Zathura and on an archive File Roller.
+- The window and the desktop entry use the 16×16 Robin pixel icon. About shows that mark on a faint white plate, with the version, the repository, and what the app does.
 
 ### Changed
 
