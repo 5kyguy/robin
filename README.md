@@ -6,6 +6,14 @@ The window title follows the open folder. Theme, text size, and reduced motion f
 
 Robin is licensed under the GNU General Public License version 3 only (GPL-3.0-only). There is no "or later" option.
 
+## Install (Linux x86_64)
+
+```bash
+curl -fsSL https://skyguy.dev/robin/install | bash
+```
+
+The [installer](scripts/install.sh) verifies the latest release against `SHA256SUMS` and installs `~/.local/bin/robin`. Run it again to update. It leaves your desktop and default apps alone. On R2-D2, use `r2-d2-install-robin` for desktop integration.
+
 ## Copy and move conflicts
 
 Cancelling a copy or move removes the items that job added. It does not
